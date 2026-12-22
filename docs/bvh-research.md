@@ -969,3 +969,13 @@ Illumination* (arXiv:2505.02041); Freeman et al., *Split Radiance Cascades*
 (arXiv:2607.20384). It is a standalone page (zig-out/cascades/) and does not
 change the app renderer or direct shadows.
 
+
+### 14.1 3D screenspace probe lab
+
+The follow-up 3D lab (screen-space probes with world-space radiance intervals,
+Sannikov's screen-space probe section; Holographic/Split RC interval merging)
+is documented in docs/radiance-cascades-3d.md. It lives in a separate page
+(zig-out/cascades3d/) and is not wired into the app renderer or lightMain.
+Default: 72x48 probes, 8x8 directions, 4 cascades, t0=1.0, 456k texels; final
+view vs 512 spp reference mean 1.72/255; GPU ~5.8 ms median at 720x480.
+
