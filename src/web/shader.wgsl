@@ -577,11 +577,21 @@ fn coneSharpness(lightKind: u32, dist: f32, sourceSize: f32) -> f32 {
     return clamp(k, SHADOW_SHARPNESS_MIN, SHADOW_SHARPNESS_MAX);
 }
 
-fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> vec2f {
+fn surfaceTint(mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let a = m.albedo.a;
+    if (a < 0.99) {
+        return (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+    }
+    return vec3f(0.0);
+}
+
+fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> vec3f {
     let dim = camera.vol_dim.xyz;
     let bd = camera.brick_dim.xyz;
     if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
-        return vec2f(0.0, 0.0);
+        return vec3f(1.0);
     }
     let mn = camera.vol_min.xyz;
     let sz = camera.vol_size.xyz;
@@ -599,12 +609,15 @@ fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> ve
     let t_exit = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
     let t_start = max(t_enter, 0.03);
     let t_end = min(t_exit, max_t);
-    if (t_end <= t_start) { return vec2f(0.0, 0.0); }
+    if (t_end <= t_start) { return vec3f(1.0); }
 
     let invL = select(1.0 / l, vec3f(0.0), abs(l) < vec3f(1e-6));
     var t = t_start;
     var vis = 1.0;
-    var best_mat = 0u;
+    var acc = vec3f(1.0);
+    var cur_mat = 0xffffffffu;
+    var cur_base = vec3f(1.0);
+    var cur_occ = 0.0;
 
     for (var i = 0u; i < steps; i++) {
         if (t > t_end) { break; }
@@ -645,10 +658,19 @@ fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> ve
             break;
         }
         if (!got) { break; }
-        let ratio = sharpness * d / t;
+        let ratio = clamp(sharpness * d / t, 0.0, 1.0);
         if (ratio < vis) {
+            let delta = vis - ratio;
+            let mat = sampleBrickMat(slot, fp, cell3);
+            if (mat == cur_mat) {
+                cur_occ += delta;
+            } else {
+                cur_mat = mat;
+                cur_base = acc;
+                cur_occ = delta;
+            }
+            acc = cur_base * mix(vec3f(1.0), surfaceTint(mat), clamp(cur_occ, 0.0, 1.0));
             vis = ratio;
-            best_mat = sampleBrickMat(slot, fp, cell3);
         }
         if (vis <= 0.0) { break; }
         // Never sphere-step across a brick boundary in one go: local brick
@@ -662,25 +684,11 @@ fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> ve
         t += min(step, max(texit, 0.002) + 0.002);
     }
 
-    let occ = clamp(1.0 - clamp(vis, 0.0, 1.0), 0.0, 1.0);
-    if (occ <= 0.001) { return vec2f(0.0, 0.0); }
-    return vec2f(occ, f32(best_mat));
-}
-
-fn tintFor(occ: f32, mat: u32) -> vec3f {
-    let matCount = arrayLength(&materials);
-    let m = materials[min(mat, matCount - 1u)];
-    let a = m.albedo.a;
-    var tint = vec3f(0.0);
-    if (a < 0.99) {
-        tint = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
-    }
-    return mix(vec3f(1.0), tint, occ);
+    return acc;
 }
 
 fn shadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> vec3f {
-    let cs = coneShadow(ro, l, max_t, steps, sharpness);
-    return tintFor(cs.x, u32(cs.y));
+    return coneShadow(ro, l, max_t, steps, sharpness);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -927,8 +935,7 @@ fn shadowFlatMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_
                 let weight = ins.params0.x * att * ndl;
                 if (weight >= MIN_LIGHT_WEIGHT) {
                     let sharpness = coneSharpness(ins.kind, lightDist, ins.params0.w);
-                    let cs = coneShadow(pShadow, l, max_t, steps, sharpness);
-                    tint = tintFor(cs.x, u32(cs.y));
+                    tint = coneShadow(pShadow, l, max_t, steps, sharpness);
                 }
             }
         }
