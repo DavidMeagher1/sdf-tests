@@ -160,6 +160,102 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_shadowlab_html.step);
     b.getInstallStep().dependOn(&install_shadowlab_js.step);
 
+    // 2D Radiance Cascades lab: standalone wasm + page, served from zig-out/cascades.
+    const cascades_exe = b.addExecutable(.{
+        .name = "cascades",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cascades.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    cascades_exe.entry = .disabled;
+    cascades_exe.rdynamic = true;
+    const install_cascades_exe = b.addInstallFileWithDir(
+        cascades_exe.getEmittedBin(),
+        .{ .custom = "cascades" },
+        "cascades.wasm",
+    );
+    const install_cascades_html = b.addInstallFileWithDir(
+        b.path("src/cascades/index.html"),
+        .{ .custom = "cascades" },
+        "index.html",
+    );
+    const install_cascades_js = b.addInstallFileWithDir(
+        b.path("src/cascades/index.js"),
+        .{ .custom = "cascades" },
+        "index.js",
+    );
+    b.getInstallStep().dependOn(&install_cascades_exe.step);
+    b.getInstallStep().dependOn(&install_cascades_html.step);
+    b.getInstallStep().dependOn(&install_cascades_js.step);
+
+    // 3D screenspace Radiance Cascades lab: served from zig-out/cascades3d.
+    const cascades3d_exe = b.addExecutable(.{
+        .name = "cascades3d",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cascades3d.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    cascades3d_exe.entry = .disabled;
+    cascades3d_exe.rdynamic = true;
+    const install_cascades3d_exe = b.addInstallFileWithDir(
+        cascades3d_exe.getEmittedBin(),
+        .{ .custom = "cascades3d" },
+        "cascades3d.wasm",
+    );
+    const install_cascades3d_html = b.addInstallFileWithDir(
+        b.path("src/cascades3d/index.html"),
+        .{ .custom = "cascades3d" },
+        "index.html",
+    );
+    const install_cascades3d_js = b.addInstallFileWithDir(
+        b.path("src/cascades3d/index.js"),
+        .{ .custom = "cascades3d" },
+        "index.js",
+    );
+    b.getInstallStep().dependOn(&install_cascades3d_exe.step);
+    b.getInstallStep().dependOn(&install_cascades3d_html.step);
+    b.getInstallStep().dependOn(&install_cascades3d_js.step);
+
+    // RC3D stress: 1k-SDF stress scene with RC passes tracing sparse bricks.
+    const rc3dstress_exe = b.addExecutable(.{
+        .name = "rc3dstress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/rc3dstress.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    rc3dstress_exe.entry = .disabled;
+    rc3dstress_exe.rdynamic = true;
+    const install_rc3dstress_exe = b.addInstallFileWithDir(
+        rc3dstress_exe.getEmittedBin(),
+        .{ .custom = "rc3dstress" },
+        "rc3dstress.wasm",
+    );
+    const install_rc3dstress_html = b.addInstallFileWithDir(
+        b.path("src/rc3dstress/index.html"),
+        .{ .custom = "rc3dstress" },
+        "index.html",
+    );
+    const install_rc3dstress_js = b.addInstallFileWithDir(
+        b.path("src/rc3dstress/index.js"),
+        .{ .custom = "rc3dstress" },
+        "index.js",
+    );
+    const install_rc3dstress_controls = b.addInstallFileWithDir(
+        b.path("src/web/camera_controls.js"),
+        .{ .custom = "rc3dstress" },
+        "camera_controls.js",
+    );
+    b.getInstallStep().dependOn(&install_rc3dstress_exe.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_html.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_js.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_controls.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.
