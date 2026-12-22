@@ -17,22 +17,29 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    `metallic`, `roughness`, `specular`, `ior` (reserved), emission.
 2. `F0 = mix(vec3(0.16 * specular^2), baseColor, metallic)`; view vector V,
    normal N, reflection direction `R = reflect(-V, N)`.
-3. Trace one ray from `pos + N * 0.10` along `R`, range 24, through the same
-   sparse-brick radiance interval tracer as RC (Sannikov screen-space RC
-   tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field +
-   gradient normal, hit epsilon 0.06).
+3. Trace the primary reflection ray from `pos + N * 0.10` along `R`, range
+   24, through the same sparse-brick radiance interval tracer as RC (Sannikov
+   screen-space RC tracer; Brixelizer-style 8^3 bricks; empty-cell jumps,
+   trilinear field + gradient normal, hit epsilon 0.06).
    - Hit: direct PBR shading of the hit surface using the same model as
      `shadeDeferred` (`docs/materials.md`): Lambert diffuse on `base * (1 -
      metallic)`, GGX direct specular with Schlick/Fresnel, cone-shadowed and
      tinted direct lights (24 sparse-brick steps, per-light source sizes,
      closest-occluder tint), emission, and the 0.12 diffuse ambient. Hit
-     radiance is not opacity-scaled (unlike the RC bounce source), so the
-     mirror shows lit surfaces including metals and translucent objects.
-   - Second bounce (feature/mirror-improvements): if the hit material is
-     reflective (metallic > 0.5 or roughness <= 0.15), one more ray is traced
-     from the hit along its specular reflection and weighted by the same
-     `envBRDFApprox`; secondary hits use direct shading only (no further
-     recursion).
+     radiance is not opacity-scaled.
+   - Alpha-aware thin-shell compositing (feature/mirror-improvements): up to
+     `MAX_HITS` (6) surfaces along the ray are composited front-to-back,
+     each weighted `trans * alpha` with `trans *= (1 - alpha)` (same thin-shell
+     model as primary visibility in `docs/materials.md`). After a translucent
+     hit the next trace passes through that material using the SDF depth plus
+     a small epsilon (`abs(d) + 0.02`) across its nearest surface so thick
+     solids are not re-hit and nearby geometry cannot be tunnelled; the
+     remaining transmittance ends in `skyRadiance(R)`.
+   - Second bounce (feature/mirror-improvements): for layer-0, opaque
+     (`alpha >= 0.99`) reflective hits (`metallic > 0.5` or `roughness <=
+     0.15`), one more ray is traced from the hit along its specular reflection
+     and weighted by the same `envBRDFApprox`; secondary hits use direct
+     shading only (no further recursion).
    - Miss: sky radiance in the reflection direction (same dark gradient family
      as the direct sky).
 4. Roughness approximation: blend the traced radiance toward the sky radiance
@@ -41,9 +48,10 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    `envBRDFApprox(F0, roughness, NdotV)`.
 
 No multi-ray glossy lobe, no prefiltered environment map, no temporal
-accumulation, and no indirect/RC sampling at the hit. This is a mirror trace
-with at most two bounces (second bounce only for reflective hits, direct
-shading only) plus a cheap rough-lobe fallback.
+accumulation, and no indirect/RC sampling at the hit. This is an alpha-aware
+thin-shell mirror trace (up to 6 translucent surfaces along the ray, at most
+two mirror bounces where the second is only for layer-0 opaque reflective hits
+and uses direct shading only) plus a cheap rough-lobe fallback.
 
 ## Files
 
@@ -123,9 +131,10 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
   no RC indirect at the hit. Mirrors can add one secondary specular bounce for
   reflective hits, but that secondary hit uses direct shading only (no third
   bounce) and RC itself does not include specular indirect.
-- Layer-0 only; thin-shell transmission through hit surfaces (glass windows,
-  translucent objects) is not continued for reflection rays — the lit surface
-  is shaded directly instead.
+- Layer-0 only as the reflection receiver; rays are alpha-aware (thin-shell
+  front-to-back compositing up to 6 hits) but skip same-material interiors
+  rather than resolving every nested shell, and transmitted light is not
+  refracted/tinted.
 - `ior` is stored/reserved but unused; no refraction or dielectric
   transmission yet.
 - Sky fallback is the simple dark gradient; no real environment/IBL or

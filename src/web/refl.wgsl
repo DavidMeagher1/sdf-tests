@@ -326,19 +326,20 @@ fn shadeHitRadiance(p: vec3f, n: vec3f, mat: u32, V: vec3f) -> vec3f {
 }
 
 struct TraceRes {
-    rgb: vec3f,
-    alpha: f32,
     mat: u32,
     hit: bool,
     p: vec3f,
     n: vec3f,
+    t: f32,
 };
 
-fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
+const ALPHA_SKIP: f32 = 0.02;
+
+fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32, skip_mat: u32) -> TraceRes {
     let dim = camera.vol_dim.xyz;
     let bd = camera.brick_dim.xyz;
     if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
-        return TraceRes(vec3f(0.0), 1.0, 0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+        return TraceRes(0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0), 0.0);
     }
     let mn = camera.vol_min.xyz;
     let sz = camera.vol_size.xyz;
@@ -356,7 +357,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
     let t_start = max(max(t_enter, t0), 0.0);
     let t_end = min(t_exit, t1);
     if (t_end <= t_start) {
-        return TraceRes(vec3f(0.0), 1.0, 0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+        return TraceRes(0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0), 0.0);
     }
     let invL = select(1.0 / dir, vec3f(0.0), abs(dir) < vec3f(1e-6));
     var t = t_start;
@@ -400,6 +401,14 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
         if (!got) { break; }
         let d = sgrad.x;
         if (d <= HIT_EPS_BRICK) {
+            let mat = sampleBrickMat(slot, fp, cell3);
+            if (mat == skip_mat) {
+                // Pass through the thin shell already composited without
+                // tunnelling: move just across its nearest surface by a small
+                // epsilon (|d| is the interior depth; d when outside).
+                t += abs(d) + ALPHA_SKIP;
+                continue;
+            }
             let hp = ro + dir * t;
             let g = vec3f(sgrad.y, sgrad.z, sgrad.w) * invVox;
             let gl = length(g);
@@ -408,8 +417,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
                 n = g / gl;
                 if (dot(n, dir) > 0.0) { n = -n; }
             }
-            let mat = sampleBrickMat(slot, fp, cell3);
-            return TraceRes(vec3f(0.0), 0.0, mat, true, hp, n);
+            return TraceRes(mat, true, hp, n, t);
         }
         let basef = vec3f(cell3 << vec3u(3u));
         let cmin = mn + (basef + vec3f(0.5)) * vox;
@@ -419,7 +427,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
         let step = max(d, MIN_STEP_BRICK);
         t += min(step, max(texit, 0.002) + 0.002);
     }
-    return TraceRes(vec3f(0.0), 1.0, 0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+    return TraceRes(0u, false, vec3f(0.0), vec3f(0.0, 1.0, 0.0), 0.0);
 }
 
 fn skyRadiance(dir: vec3f) -> vec3f {
@@ -463,33 +471,58 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
     let nov = clamp(dot(n, V), 0.001, 1.0);
     let R = reflect(-V, n);
     let ro = pos + n * REFL_OFFSET;
-    let hit = traceIntervalBricks(ro, R, 0.0, REFL_MAX_T);
     let sky = skyRadiance(R);
-    var radiance = sky;
-    if (hit.hit) {
-        radiance = shadeHitRadiance(hit.p, hit.n, hit.mat, -R);
+    // Alpha-aware reflection trace (thin-shell model, docs/materials.md):
+    // front-to-back composite up to MAX_HITS surfaces along R, each weighted
+    // trans * alpha, passing through same-material interiors with the SDF
+    // depth; miss/end radiance is skyRadiance(R).
+    var radiance = vec3f(0.0);
+    var trans = 1.0;
+    var t0 = 0.0;
+    var skipMat = 0xffffffffu;
+    var open = true;
+    for (var layer = 0u; layer < MAX_HITS; layer++) {
+        let hit = traceIntervalBricks(ro, R, t0, REFL_MAX_T, skipMat);
+        if (!hit.hit) {
+            radiance += trans * sky;
+            open = false;
+            break;
+        }
+        let hm = materials[min(hit.mat, matCount - 1u)];
+        let hop = clamp(hm.albedo.a, 0.0, 1.0);
+        var surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -R);
         // Second mirror bounce for reflective hits (e.g. a mirror sphere seen in
         // the wall mirror): trace one more ray along the hit's specular
         // reflection and weight it with the same Karis env BRDF. Secondary hits
         // use direct shading only (no further recursion).
-        let hm = materials[min(hit.mat, matCount - 1u)];
         let hmetal = clamp(hm.params.x, 0.0, 1.0);
         let hrough = clamp(hm.params.y, 0.04, 1.0);
         let hspec = clamp(hm.params.z, 0.0, 1.0);
         let hbase = max(hm.albedo.rgb, vec3f(0.0));
         let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
-        if (hmetal > 0.5 || hrough <= 0.15) {
+        if (layer == 0u && hop >= 0.99 && (hmetal > 0.5 || hrough <= 0.15)) {
             let R2 = reflect(R, hit.n);
             let ro2 = hit.p + hit.n * REFL_OFFSET;
-            let hit2 = traceIntervalBricks(ro2, R2, 0.0, REFL_MAX_T);
+            let hit2 = traceIntervalBricks(ro2, R2, 0.0, REFL_MAX_T, 0xffffffffu);
             var rad2 = skyRadiance(R2);
             if (hit2.hit) {
                 rad2 = shadeHitRadiance(hit2.p, hit2.n, hit2.mat, -R2);
             }
             let nov2 = clamp(dot(hit.n, -R), 0.001, 1.0);
             let fenv2 = envBRDFApprox(hf0, hrough, nov2);
-            radiance += max(fenv2, vec3f(0.0)) * rad2;
+            surf += max(fenv2, vec3f(0.0)) * rad2;
         }
+        radiance += trans * hop * surf;
+        trans *= (1.0 - hop);
+        if (trans < 0.01 || hop >= 0.99) {
+            open = false;
+            break;
+        }
+        t0 = hit.t + 0.005;
+        skipMat = hit.mat;
+    }
+    if (open) {
+        radiance += trans * sky;
     }
     // Roughness approximation: blend the mirror trace toward sky radiance in
     // the reflection direction (no multi-ray glossy lobe yet).
