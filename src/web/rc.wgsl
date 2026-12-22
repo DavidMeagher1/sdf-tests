@@ -533,7 +533,10 @@ fn fillMain(@builtin(global_invocation_id) gid: vec3u) {
     let th = (f32(ip) + 0.5) / f32(m.pol) * PI;
     let st = sin(th);
     let dir = vec3f(st * cos(az), cos(th), st * sin(az));
-    if (ci == 0u && dot(dir, pn.xyz) <= 0.0) {
+    // Diffuse probes only integrate the upper hemisphere around the probe
+    // normal; below-horizon interval fill rays are unused by the irradiance
+    // quadrature (except small normal-edge blending, accepted trade-off).
+    if (dot(dir, pn.xyz) <= 0.0) {
         rc_buf[idx] = vec4f(0.0, 0.0, 0.0, 1.0);
         return;
     }
