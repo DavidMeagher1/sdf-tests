@@ -1,4 +1,4 @@
-// Specular reflection pass for G-buffer layer 0.
+// Specular reflection pass for every primary G-buffer hit layer.
 //
 // Technique references:
 // - GGX / Schlick-Fresnel environment BRDF approximation (Karis, UE4 mobile
@@ -74,13 +74,19 @@ const MAX_INTERVAL_ITERS: u32 = 128u;
 const MAX_CELL_SKIPS: u32 = 128u;
 const MAX_SPEC_BOUNCES: u32 = 3u;
 const MIN_BOUNCE_WEIGHT: f32 = 0.05;
-// Receiver importance gate (docs/reflections-perf-research.md §3A): skip the
-// trace when the reflection channel's bounded contribution is negligible.
-// Mirrors/glossy metals/glass are far above this; matte walls, backdrop and
-// very rough low-F0 dielectrics fall below and return the sky-based
-// environment term instead. HIT_SHADE_MIN skips full direct shading for
-// nearly transparent residual layers (emission + ambient kept).
+// Receiver importance gate (docs/reflections-perf-research.md section 3A):
+// skip the trace when the receiver's reflected contribution is negligible.
+// Mirrors/glossy metals/smooth dielectrics (including transparent glass
+// windows) are above this; matte walls, backdrop and very rough low-F0
+// dielectrics fall below and return the sky-based environment term instead.
+// Layer 0 (the front surface, e.g. a reflective window pane) traces on surface
+// reflectivity alone and ignores its alpha weight so transparent panes still
+// mirror the scene; deeper layers use weight * surface reflectivity so
+// negligible residual shells keep the environment shortcut. HIT_SHADE_MIN
+// skips full direct shading for nearly transparent residual layers (emission
+// + ambient kept).
 const REFL_IMPORTANCE_MIN: f32 = 0.012;
+const REFL_LAYER_WEIGHT_MIN: f32 = 0.006;
 const HIT_SHADE_MIN: f32 = 0.006;
 
 fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
@@ -331,6 +337,7 @@ fn shadeHitRadiance(p: vec3f, n: vec3f, mat: u32, V: vec3f) -> vec3f {
         let sharpness = coneSharpness(ins.kind, dist, ins.params0.w);
         let ro = p + n * 0.08;
         let tint = bounceConeTint(ro, l, max_t, sharpness);
+        if (max(tint.r, max(tint.g, tint.b)) <= 0.0) { continue; }
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
         let H = normalize(V + l);
@@ -463,126 +470,178 @@ fn envBRDFApprox(f0: vec3f, roughness: f32, nov: f32) -> vec3f {
     return f0 * ab.x + vec3f(ab.y);
 }
 
+fn selectLayerReceiver(fullW: u32, fullH: u32, x0: u32, y0: u32, layer: u32) -> u32 {
+    if (layer == 0u) {
+        let px = min(x0, fullW - 1u);
+        let py = min(y0, fullH - 1u);
+        let pidx = px + py * fullW;
+        if (hitCount[pidx] > 0u) { return pidx; }
+        return 0xffffffffu;
+    }
+    let ro = camera.pos.xyz;
+    var best = 0xffffffffu;
+    // Deeper translucent layers: prefer centered 2x2 pixels (minimise
+    // foreground bleed at silhouettes), else any valid outer pixel, nearest
+    // depth within the ring (same representative rule as halfPrepMain).
+    for (var ring = 0u; ring < 2u && best == 0xffffffffu; ring++) {
+        let lo = select(0u, 1u, ring == 0u);
+        let hi = select(4u, 3u, ring == 0u);
+        var bestHere = 1e9;
+        for (var sy = lo; sy < hi; sy++) {
+            for (var sx = lo; sx < hi; sx++) {
+                let px = x0 + sx;
+                let py = y0 + sy;
+                if (px >= fullW || py >= fullH) { continue; }
+                let pidx = px + py * fullW;
+                if (layer >= hitCount[pidx]) { continue; }
+                let pbase = pidx * MAX_HITS * 2u + layer * 2u;
+                let depth = length(gbuf[pbase].xyz - ro);
+                if (best == 0xffffffffu || depth < bestHere) {
+                    best = pidx;
+                    bestHere = depth;
+                }
+            }
+        }
+    }
+    return best;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
-    // Quarter-resolution reflection pass (accepted quality trade-off for
-    // fps): one ray per 4x4 full-res pixel block, using the block's top-left
-    // primary G-buffer receiver. comp.wgsl resolves it back to full resolution
-    // with a receiver-aware bilateral filter.
+    // Quarter-resolution reflection pass, one dispatch layer per primary
+    // G-buffer layer (accepted quality trade-off for fps): one ray per 4x4
+    // block/layer, with gid.z selecting the receiver layer so layers run in
+    // parallel instead of serialising inside one thread. Layer 0 keeps the
+    // block's top-left primary receiver; deeper layers pick a block
+    // representative so surfaces seen through transparent objects still
+    // receive reflections. comp.wgsl resolves each layer with a receiver-aware
+    // bilateral filter. Each layer quarter-texel writes three vec4 records:
+    // (radiance.rgb, 1 = active / 0 = no receiver in block), (receiver pos, 0),
+    // (receiver normal.xyz, material bits) so the full-res resolve reads
+    // contiguous receiver data instead of random G-buffer pixels.
     let fullW = u32(camera.res.x);
     let fullH = u32(camera.res.y);
     let rw = (fullW + 3u) / 4u;
     let rh = (fullH + 3u) / 4u;
     if (gid.x >= rw || gid.y >= rh) { return; }
     let idx = gid.x + gid.y * rw;
-    let px = min(gid.x * 4u, fullW - 1u);
-    let py = min(gid.y * 4u, fullH - 1u);
-    let pix = px + py * fullW;
-    if (hitCount[pix] == 0u) {
-        reflBuf[idx] = vec4f(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-    let base = pix * MAX_HITS * 2u;
-    let gp = gbuf[base];
-    let gn = gbuf[base + 1u];
-    let pos = gp.xyz;
-    let mat = bitcast<u32>(gn.w);
+    let layerSize = rw * rh;
+    let x0 = gid.x * 4u;
+    let y0 = gid.y * 4u;
     let matCount = arrayLength(&materials);
-    let m = materials[min(mat, matCount - 1u)];
-    let baseCol = max(m.albedo.rgb, vec3f(0.0));
-    let metallic = clamp(m.params.x, 0.0, 1.0);
-    let roughness = clamp(m.params.y, 0.04, 1.0);
-    let specular = clamp(m.params.z, 0.0, 1.0);
-    let f0 = mix(vec3f(0.16 * specular * specular), baseCol, metallic);
-    let n = normalize(gn.xyz);
-    let V = normalize(camera.pos.xyz - pos);
-    let nov = clamp(dot(n, V), 0.001, 1.0);
-    let R = reflect(-V, n);
-    let ro = pos + n * REFL_OFFSET;
-    let sky = skyRadiance(R);
-    let blur0 = clamp(roughness * roughness * 0.85, 0.0, 0.85);
-    let fenv0 = max(envBRDFApprox(f0, roughness, nov), vec3f(0.0));
-    let gate = max(fenv0.r, max(fenv0.g, fenv0.b)) * (1.0 - blur0) * gp.w;
-    if (gate < REFL_IMPORTANCE_MIN) {
-        // Cheap environment approximation for matte/low-F0 receivers; the
-        // traced-scene part is below the visibility threshold.
-        reflBuf[idx] = vec4f(fenv0 * sky, 1.0);
-        return;
-    }
-    // World-space bounce loop (recursive camera-ray model, unrolled since WGSL
-    // has no recursion): every reflection ray does the same job as the primary
-    // ray — alpha thin-shell trace, direct PBR shading, emission and ambient —
-    // and may spawn one specular child ray weighted by its env BRDF. Specular
-    // bounces are capped at MAX_SPEC_BOUNCES (the primary reflection counts as
-    // bounce 1) and cut off when the child throughput drops below
-    // MIN_BOUNCE_WEIGHT. Translucent layers along a ray do not consume a
-    // bounce. RC indirect is still not sampled at secondary hits (the app RC
-    // probes are screen-space anchored to primary G-buffer surfaces).
-    var radiance = vec3f(0.0);
-    var ray_o = ro;
-    var ray_d = R;
-    var throughput = vec3f(1.0);
-    for (var bounce = 0u; bounce < MAX_SPEC_BOUNCES; bounce++) {
-        var trans = 1.0;
-        var t0 = 0.0;
-        var skipMat = 0xffffffffu;
-        var open = true;
-        var child_weight = 0.0;
-        var child_o = vec3f(0.0);
-        var child_d = vec3f(0.0);
-        var child_tp = vec3f(0.0);
-        for (var layer = 0u; layer < MAX_HITS; layer++) {
-            let hit = traceIntervalBricks(ray_o, ray_d, t0, REFL_MAX_T, skipMat);
-            if (!hit.hit) {
+    let rl = gid.z;
+    if (rl < MAX_HITS) {
+        let outIdx = (rl * layerSize + idx) * 3u;
+        let receiver = selectLayerReceiver(fullW, fullH, x0, y0, rl);
+        if (receiver == 0xffffffffu) {
+            reflBuf[outIdx] = vec4f(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        let base = receiver * MAX_HITS * 2u + rl * 2u;
+        let gp = gbuf[base];
+        let gn = gbuf[base + 1u];
+        let pos = gp.xyz;
+        let mat = bitcast<u32>(gn.w);
+        let m = materials[min(mat, matCount - 1u)];
+        let baseCol = max(m.albedo.rgb, vec3f(0.0));
+        let metallic = clamp(m.params.x, 0.0, 1.0);
+        let roughness = clamp(m.params.y, 0.04, 1.0);
+        let specular = clamp(m.params.z, 0.0, 1.0);
+        let f0 = mix(vec3f(0.16 * specular * specular), baseCol, metallic);
+        let n = normalize(gn.xyz);
+        reflBuf[outIdx + 1u] = vec4f(pos, 0.0);
+        reflBuf[outIdx + 2u] = vec4f(n, bitcast<f32>(mat));
+        let V = normalize(camera.pos.xyz - pos);
+        let nov = clamp(dot(n, V), 0.001, 1.0);
+        let R = reflect(-V, n);
+        let ro = pos + n * REFL_OFFSET;
+        let sky = skyRadiance(R);
+        let blur0 = clamp(roughness * roughness * 0.85, 0.0, 0.85);
+        let fenv0 = max(envBRDFApprox(f0, roughness, nov), vec3f(0.0));
+        let surfImp = max(fenv0.r, max(fenv0.g, fenv0.b)) * (1.0 - blur0);
+        let gate = select(surfImp * gp.w, surfImp, rl == 0u);
+        if (gate < REFL_IMPORTANCE_MIN || gp.w < REFL_LAYER_WEIGHT_MIN) {
+            // Cheap environment approximation for matte/low-F0 receivers and
+            // nearly invisible residual layers; layer alpha is applied by
+            // comp.wgsl. Transparent reflective panes still trace below.
+            reflBuf[outIdx] = vec4f(fenv0 * sky, 1.0);
+            return;
+        }
+        // World-space bounce loop (recursive camera-ray model, unrolled since WGSL
+        // has no recursion): every reflection ray does the same job as the primary
+        // ray - alpha thin-shell trace, direct PBR shading, emission and ambient -
+        // and may spawn one specular child ray weighted by its env BRDF. Specular
+        // bounces are capped at MAX_SPEC_BOUNCES (the primary reflection counts as
+        // bounce 1) and cut off when the child throughput drops below
+        // MIN_BOUNCE_WEIGHT. Translucent layers along a ray do not consume a
+        // bounce. RC indirect is still not sampled at secondary hits (the app RC
+        // probes are screen-space anchored to primary G-buffer surfaces).
+        var radiance = vec3f(0.0);
+        var ray_o = ro;
+        var ray_d = R;
+        var throughput = vec3f(1.0);
+        for (var bounce = 0u; bounce < MAX_SPEC_BOUNCES; bounce++) {
+            var trans = 1.0;
+            var t0 = 0.0;
+            var skipMat = 0xffffffffu;
+            var open = true;
+            var child_weight = 0.0;
+            var child_o = vec3f(0.0);
+            var child_d = vec3f(0.0);
+            var child_tp = vec3f(0.0);
+            for (var layer = 0u; layer < MAX_HITS; layer++) {
+                let hit = traceIntervalBricks(ray_o, ray_d, t0, REFL_MAX_T, skipMat);
+                if (!hit.hit) {
+                    radiance += throughput * trans * skyRadiance(ray_d);
+                    open = false;
+                    break;
+                }
+                let hm = materials[min(hit.mat, matCount - 1u)];
+                let hop = clamp(hm.albedo.a, 0.0, 1.0);
+                let wgt = throughput * trans * hop;
+                let hbase = max(hm.albedo.rgb, vec3f(0.0));
+                let hmetal = clamp(hm.params.x, 0.0, 1.0);
+                let hem = max(hm.emission.rgb, vec3f(0.0)) * max(hm.emission.a, 0.0);
+                let wmax = max(wgt.r, max(wgt.g, wgt.b));
+                var surf = hem + hbase * (1.0 - hmetal) * 0.12;
+                if (wmax >= HIT_SHADE_MIN) {
+                    surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -ray_d);
+                }
+                radiance += wgt * surf;
+
+                let hrough = clamp(hm.params.y, 0.04, 1.0);
+                let hspec = clamp(hm.params.z, 0.0, 1.0);
+                let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
+                let hnov = clamp(dot(hit.n, -ray_d), 0.001, 1.0);
+                let fenv_h = max(envBRDFApprox(hf0, hrough, hnov), vec3f(0.0));
+                let child_tp_h = wgt * fenv_h;
+                let cw = max(child_tp_h.r, max(child_tp_h.g, child_tp_h.b));
+                if (cw > child_weight) {
+                    child_weight = cw;
+                    child_o = hit.p + hit.n * REFL_OFFSET;
+                    child_d = reflect(ray_d, hit.n);
+                    child_tp = child_tp_h;
+                }
+
+                trans *= (1.0 - hop);
+                if (trans < 0.01 || hop >= 0.99) {
+                    open = false;
+                    break;
+                }
+                t0 = hit.t + 0.005;
+                skipMat = hit.mat;
+            }
+            if (open) {
                 radiance += throughput * trans * skyRadiance(ray_d);
-                open = false;
-                break;
             }
-            let hm = materials[min(hit.mat, matCount - 1u)];
-            let hop = clamp(hm.albedo.a, 0.0, 1.0);
-            let wgt = throughput * trans * hop;
-            let hbase = max(hm.albedo.rgb, vec3f(0.0));
-            let hmetal = clamp(hm.params.x, 0.0, 1.0);
-            let hem = max(hm.emission.rgb, vec3f(0.0)) * max(hm.emission.a, 0.0);
-            let wmax = max(wgt.r, max(wgt.g, wgt.b));
-            var surf = hem + hbase * (1.0 - hmetal) * 0.12;
-            if (wmax >= HIT_SHADE_MIN) {
-                surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -ray_d);
-            }
-            radiance += wgt * surf;
-
-            let hrough = clamp(hm.params.y, 0.04, 1.0);
-            let hspec = clamp(hm.params.z, 0.0, 1.0);
-            let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
-            let hnov = clamp(dot(hit.n, -ray_d), 0.001, 1.0);
-            let fenv_h = max(envBRDFApprox(hf0, hrough, hnov), vec3f(0.0));
-            let child_tp_h = wgt * fenv_h;
-            let cw = max(child_tp_h.r, max(child_tp_h.g, child_tp_h.b));
-            if (cw > child_weight) {
-                child_weight = cw;
-                child_o = hit.p + hit.n * REFL_OFFSET;
-                child_d = reflect(ray_d, hit.n);
-                child_tp = child_tp_h;
-            }
-
-            trans *= (1.0 - hop);
-            if (trans < 0.01 || hop >= 0.99) {
-                open = false;
-                break;
-            }
-            t0 = hit.t + 0.005;
-            skipMat = hit.mat;
+            if (child_weight < MIN_BOUNCE_WEIGHT || bounce + 1u >= MAX_SPEC_BOUNCES) { break; }
+            ray_o = child_o;
+            ray_d = child_d;
+            throughput = child_tp;
         }
-        if (open) {
-            radiance += throughput * trans * skyRadiance(ray_d);
-        }
-        if (child_weight < MIN_BOUNCE_WEIGHT || bounce + 1u >= MAX_SPEC_BOUNCES) { break; }
-        ray_o = child_o;
-        ray_d = child_d;
-        throughput = child_tp;
+        // Roughness approximation: blend the mirror trace toward sky radiance in
+        // the reflection direction (no multi-ray glossy lobe yet).
+        radiance = mix(radiance, sky, blur0);
+        reflBuf[outIdx] = vec4f(max(fenv0 * radiance, vec3f(0.0)), 1.0);
     }
-    // Roughness approximation: blend the mirror trace toward sky radiance in
-    // the reflection direction (no multi-ray glossy lobe yet).
-    radiance = mix(radiance, sky, blur0);
-    reflBuf[idx] = vec4f(max(fenv0 * radiance, vec3f(0.0)), 1.0);
 }
