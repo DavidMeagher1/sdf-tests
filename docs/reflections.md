@@ -7,11 +7,14 @@ synced into `stress-tests` (merge `539395c`, GGX optimization follow-up
 
 ## Technique
 
-`src/web/refl.wgsl` is a compute pass that writes layer-0 specular reflection
-radiance into `reflBuf` (`vec4` per full-res pixel). `src/web/comp.wgsl` adds
-`weight * reflBuf[pixel].rgb` to the direct/RC composite.
+`src/web/refl.wgsl` is a compute pass that writes quarter-resolution
+specular reflection radiance plus compact receiver data into `reflBuf`, one
+record per primary G-buffer hit layer and 4x4 full-res pixel block.
+`src/web/comp.wgsl` resolves each layer (4-tap receiver-aware bilateral
+filter) and adds `layer_weight * reflection` for every hit layer to the
+direct/RC composite. RC indirect stays layer 0 only.
 
-Per surface pixel (`hitCount > 0`, G-buffer layer 0):
+Per surface pixel/layer (`hitCount > 0`, layers `0..hitCount-1`):
 
 1. Read material (48-byte record, `docs/materials.md`): base color,
    `metallic`, `roughness`, `specular`, `ior` (reserved), emission.
@@ -68,22 +71,30 @@ compositing) during `zig build test`.
 ### Receiver importance gate + quarter-resolution reflection (`4b8c293`, `17c7e60`, `6641adb`)
 
 - **Gate** (`docs/reflections-perf-research.md` §3A): before tracing, compute
-  `gate = max(fenv0) * (1 - blur0) * layer0_weight`. If
-  `gate < REFL_IMPORTANCE_MIN = 0.012`, skip the trace and return the cheap
-  environment term `fenv0 * skyRadiance(R)` (matte walls/floor/backdrop/rough
-  low-F0 dielectrics). Per hit, `max(throughput * trans * alpha) <
-  HIT_SHADE_MIN = 0.006` keeps only emission + 0.12 diffuse ambient instead of
-  `shadeHitRadiance`.
+  the receiver surface importance `surfImp = max(fenv0) * (1 - blur0)`. Layer 0
+  (the front surface, e.g. a reflective window pane) traces when
+  `surfImp >= REFL_IMPORTANCE_MIN = 0.012`: its alpha weight is applied when
+  compositing, not in the trace gate, so transparent panes still mirror the
+  scene. Deeper layers use `surfImp * layer_weight`, so a mirror or object
+  seen through glass traces fully while negligible residual shells keep the
+  cheap environment term `fenv0 * skyRadiance(R)`; layers with
+  `layer_weight < REFL_LAYER_WEIGHT_MIN = 0.006` also take the environment
+  shortcut. Per hit, `max(throughput * trans * alpha) < HIT_SHADE_MIN = 0.006`
+  keeps only emission + 0.12 diffuse ambient instead of `shadeHitRadiance`.
 - **Quarter-resolution pass** (`6641adb`, accepted quality trade-off after
   comparing half/quarter/eighth): `reflMain` traces one ray per 4x4 full-res
-  pixel block using the top-left primary receiver (16x fewer rays and per-hit
-  cone shadows than full-res) into a `ceil(w/4) x ceil(h/4)` `reflBuf`.
-  `comp.wgsl` resolves to full res with a 4-tap bilinear filter gated by
-  receiver material equality, normal `dot > 0.85` and position `< 0.75 m`
-  against each quarter-texel's source receiver, renormalised, with nearest
-  fallback. Geometry/primary/shadow/RC/composite remain full res and render
-  scale stays 1. Quarter was chosen over half (softer mirror detail but
-  acceptable) and over 1/8 (blurry, little extra fps).
+  pixel block per hit layer (16x fewer rays and per-hit cone shadows than
+  full-res) into a `ceil(w/4) x ceil(h/4)` `reflBuf` with `MAX_HITS` (6)
+  layer slots. Layer 0 keeps the block's top-left primary receiver; deeper
+  layers choose a block representative (centered 2x2 preferred, nearest depth,
+  same rule as `halfPrepMain`) because the top-left pixel may be sky or a
+  nearer surface with fewer layers. `comp.wgsl` resolves each layer to full
+  res with a 4-tap bilinear filter gated by receiver material equality,
+  normal `dot > 0.85` and position `< 0.75 m`, renormalised, with nearest
+  fallback (inactive layer taps resolve to zero). Geometry/primary/shadow/RC/
+  composite remain full res and render scale stays 1. Quarter was chosen over
+  half (softer mirror detail but acceptable) and over 1/8 (blurry, little
+  extra fps).
 - Measured quarter-res (stress-tests, 720x480 scale 1 one tab): gallery
   `/web/` 76.3-98.2 fps, total 9.5-11.0 ms, refl 1.4-1.7 ms; stress n=3
   default mirror 64.2-84.5 fps, total 11.5-15.8 ms, refl 1.7-2.3 ms; back of
@@ -93,20 +104,63 @@ compositing) during `zig build test`.
   1/8-res experiment (unmerged) reached gallery 90.7-95.8 fps / refl ~1.0 but
   mirror objects/panes are visibly blurred/blocky.
 
+### Layer-aware reflections for transparent surfaces (2026-12-22, `feature/reflections-transparent`)
+
+- **Receiver layers**: `reflMain` now dispatches `REFL_LAYERS = 6` workgroups
+  along z (one per G-buffer layer) so layer traces run in parallel instead of
+  serialising in one thread. `reflBuf` stores three vec4 records per layer and
+  quarter-texel: `(radiance.rgb, active)`, `(receiver pos, 0)`,
+  `(receiver normal.xyz, material bits)`. `comp.wgsl` reads those contiguous
+  records per tap instead of fetching scattered full-res G-buffer pixels; the
+  resolve also shares hoisted tap coordinates/bilinear weights across layers,
+  unrolls the four taps and uses a squared-distance receiver test. Layer 0
+  receiver selection is unchanged (top-left); layers 1+ use the block
+  representative rule. Transparent window panes therefore get their own traced
+  scene/self reflection (`surfImp` gate) **and** surfaces behind them (mirrors,
+  floor, metal, objects) get reflections at their own layer with their own
+  receiver data.
+- **Composite**: `compMain` loops `layer < min(hitCount, MAX_HITS)`, resolves
+  each layer's reflection with the receiver-aware 4-tap filter (tap
+  coordinates/bilinear weights hoisted and shared across layers, unrolled;
+  squared-distance test replaces `length`) and adds `layer_weight * reflection`.
+  RC indirect remains layer-0 only (`rcInd` is anchored to layer-0 probes);
+  direct shading and the base scene target already cover all layers.
+- **Measurement** (720x480, scale 1, one visible tab; same-session A/B against
+  `main`/`stress-tests` baseline; GPU load drifted during runs so ranges show
+  samples, not precise deltas):
+  - Gallery `/web/`: baseline 105.9-112.5 fps, total 8.19-9.18 ms, refl
+    1.84-2.16 ms, comp 0.52-0.59 ms; layer-aware 95.3-99.3 fps, total
+    9.37-9.96 ms, refl 3.08-3.41 ms, comp 0.72 ms (first samples under load
+    dipped to 86.9-94.7 fps / 9.83-10.75 ms).
+  - `/reflstress/?n=1..5` default full mirror: 110-120 fps, total 7.4-8.6 ms,
+    refl 0.79-2.03 ms (layer 0 is the mirror; unchanged receiver path).
+  - `/reflstress/?n=3..5` back-of-room camera `(0,4.85,10.2)`: baseline
+    n=5 83.1-93.2 fps, total 10.09-11.14 ms, refl 1.64-2.03 ms, comp 0.72-0.79
+    ms; layer-aware n=5 81.5-90.1 fps, total 10.49-12.19 ms, refl 1.77-1.97 ms,
+    comp 1.05-1.25 ms. n=3 back is 91-104 fps / total 9.04-10.22 ms / comp
+    0.92-1.31 ms. The back-of-room n=5 view remains borderline against the
+    90 fps stress target under current GPU load (baseline itself measured
+    below 90 in the same session); the feature adds roughly 0.3 ms there.
+  - No browser console errors, `shaderLog` empty; `?refl=0` / `setRefl(false)`
+    and `?rc=0` / `setRc(false)` still work.
+
 ## Files
 
-- `src/web/refl.wgsl`: new reflection compute pass (bindings 0..7: camera,
+- `src/web/refl.wgsl`: reflection compute pass (bindings 0..7: camera,
   program, materials, volume, tile_lists, gbuf, hitCount, reflBuf; 7 storage
-  buffers in compute, under the 8/stage limit). Copies the brick tracer,
-  cone-shadow and source-radiance helpers from `rc.wgsl`.
+  buffers in compute, under the 8/stage limit). Layer-aware receiver
+  selection and packed output records; copies the brick tracer, cone-shadow
+  and source-radiance helpers from `rc.wgsl`.
 - `src/web/comp.wgsl`: `CompGlobals` gains `reflOn` (slot 1); binding 6
-  `reflBuf` read-only storage; when `reflOn != 0` adds
-  `weight * reflBuf[pixel].rgb` for layer 0. RC indirect stays diffuse-only
-  `albedo * (1 - metallic) * rcInd`.
+  `reflBuf` read-only storage; when `reflOn != 0` resolves every hit layer
+  with the receiver-aware bilateral filter and adds
+  `layer_weight * resolvedReflection`. RC indirect stays diffuse-only
+  `albedo * (1 - metallic) * rcInd` on layer 0.
 - `src/web/index.js`: refl shader module/layout/pipeline/bind group, `reflBuf`
-  (res*res vec4), `?refl=0` toggle, `window.__fudum.setRefl(bool)`, `refl`
-  timestamp bucket and `reflEnabled`/`gpuMs.refl` info fields; dispatch after
-  `primary` and before RC/shadows.
+  (`ceil(w/4) * ceil(h/4) * 6 * 3 * 16` bytes, three vec4 per layer/quarter-
+  texel), `?refl=0` toggle, `window.__fudum.setRefl(bool)`, `refl` timestamp
+  bucket and `reflEnabled`/`gpuMs.refl` info fields; dispatch after `primary`
+  and before RC/shadows with `z = REFL_LAYERS`.
 - `src/main.zig`: embeds `web/refl.wgsl` (`refl_shader_ptr/len`), and places
   metallic materials 13 (steel) / 14 (gold) in the gallery:
   `grid_mats = { 0, 1, 5, 6, 7, 15, 13, 14 }` (defined in the materials branch
@@ -179,10 +233,14 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
   Translucent chains are up to 6 surfaces per ray. No RC indirect at hits
   (screen-space-anchored RC probes), secondary hits have no shadow map (brick
   cone shadows only).
-- Layer-0 only as the reflection receiver; rays are alpha-aware (thin-shell
-  front-to-back compositing up to 6 hits) but skip same-material interiors
-  rather than resolving every nested shell, and transmitted light is not
-  refracted/tinted.
+- Reflection receivers cover every primary hit layer; rays are alpha-aware
+  (thin-shell front-to-back compositing up to 6 hits) but skip same-material
+  interiors rather than resolving every nested shell, and transmitted light
+  is not refracted/tinted. RC indirect remains layer-0 only (layer probes are
+  screen-space anchored to layer-0 surfaces). Quarter-res receiver resolution
+  means thin reflected features (e.g. slim window mullions seen at distance in
+  a mirror) can soften/disappear in the reflection while remaining visible in
+  direct view; this is the accepted quarter-res trade-off, not a ray miss.
 - `ior` is stored/reserved but unused; no refraction or dielectric
   transmission yet.
 - Sky fallback is the simple dark gradient; no real environment/IBL or

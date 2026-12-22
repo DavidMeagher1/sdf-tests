@@ -270,11 +270,15 @@ async function initWebGPU() {
         size: Math.max(resW * resH * 16, 16),
         usage: S.STORAGE | S.COPY_DST,
     });
-    // Half-resolution reflection buffer (see comp.wgsl resolve / docs/reflections.md).
+    // Quarter-resolution reflection buffer, one slot per G-buffer layer
+    // (MAX_HITS = 6; 3 vec4 per slot: radiance + receiver pos/normal/material;
+    // see refl.wgsl / comp.wgsl resolve / docs/reflections.md).
+    const REFL_LAYERS = 6;
+    const REFL_STRIDE = 3;
     const reflW = (resW + 3) >> 2;
     const reflH = (resH + 3) >> 2;
     const reflBuf = device.createBuffer({
-        size: Math.max(reflW * reflH * 16, 16),
+        size: Math.max(reflW * reflH * REFL_LAYERS * REFL_STRIDE * 16, 16),
         usage: S.STORAGE | S.COPY_DST,
     });
     const rcGlobalsBuffer = device.createBuffer({ size: 256 * 8, usage: S.UNIFORM | S.COPY_DST });
@@ -473,7 +477,7 @@ async function initWebGPU() {
         dispatch("primary", primaryPipeline, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, bindGroup);
 
         if (state.reflEnabled) {
-            dispatch("refl", reflPipeline, Math.ceil(reflW / 8), Math.ceil(reflH / 8), 1, reflBindGroup);
+            dispatch("refl", reflPipeline, Math.ceil(reflW / 8), Math.ceil(reflH / 8), REFL_LAYERS, reflBindGroup);
         }
 
         if (state.rcEnabled) {
