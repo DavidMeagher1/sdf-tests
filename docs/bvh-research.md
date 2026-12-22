@@ -1130,9 +1130,11 @@ trans*alpha). Primary/direct already weighted all terms; `rc.wgsl` and
 `opacity * (emission + diffuse * shadowedDirect)`, so transparent emitters
 and metals match direct layer energy instead of feeding full-strength light
 into RC/reflections. Added gallery materials 16 (translucent blue metal) and
-17 (translucent warm emitter); `grid_mats = {0,1,5,6,7,15,13,14,16,17}`.
+17 (translucent warm emitter); showcase spheres at `(±3.6, 2.7, 7.1)` so the
+combinations are clearly visible; `grid_mats = {0,1,5,6,7,15,13,14,16,17}`.
 Single-hit bounce approximation still applies (no shell continuation).
-Measured default app 91.9-106 fps after warmup, GPU 8.85-10.09 ms; 56/56 host
-tests; no console errors. Stress tests get a separate diverse-material
-palette on `feature/stress-material-diversity` (stress-tests branch).
+Measured default app 88.5-99.5 fps after warmup (one tab), GPU 9.04-10.94 ms;
+56/56 host tests; no console errors. Stress tests get a separate
+diverse-material palette on `feature/stress-material-diversity` (stress-tests
+branch).
 

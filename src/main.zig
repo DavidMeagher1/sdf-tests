@@ -118,8 +118,8 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.72, 0.75, 0.80, 1.0 }, .params = .{ 1.0, 0.28, 0.50, 1.5 } }, // 13 brushed steel (metallic)
     .{ .albedo = .{ 1.00, 0.72, 0.28, 1.0 }, .params = .{ 1.0, 0.18, 0.50, 1.5 } }, // 14 gold (metallic)
     .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
-    .{ .albedo = .{ 0.45, 0.65, 0.85, 0.35 }, .params = .{ 1.0, 0.22, 0.50, 1.5 } }, // 16 translucent blue metal
-    .{ .albedo = .{ 1.00, 0.35, 0.25, 0.40 }, .params = .{ 0.0, 0.60, 0.50, 1.5 }, .emission = .{ 1.00, 0.35, 0.25, 1.2 } }, // 17 translucent warm emitter
+    .{ .albedo = .{ 0.40, 0.62, 0.95, 0.45 }, .params = .{ 1.0, 0.16, 0.50, 1.5 } }, // 16 translucent blue metal (showcase)
+    .{ .albedo = .{ 1.00, 0.35, 0.25, 0.45 }, .params = .{ 0.0, 0.60, 0.50, 1.5 }, .emission = .{ 1.00, 0.35, 0.25, 1.4 } }, // 17 translucent warm emitter (showcase)
 };
 
 const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 };
@@ -284,6 +284,20 @@ fn buildScene() !void {
             try objs.append(allocator, obj);
         }
     }
+
+    // Showcase pair near the camera so alpha+metallic and alpha+emission are
+    // obvious: translucent blue metal on the left, translucent warm emitter on
+    // the right, each with grid objects visible through it.
+    try scene.tree_3d.append(allocator, .{
+        .material = 16,
+        .centroid = .{ -3.6, 2.7, 7.1 },
+        .shape = .{ .ellipsoid = .{ .radii = .{ 0.62, 0.62, 0.62 } } },
+    });
+    try scene.tree_3d.append(allocator, .{
+        .material = 17,
+        .centroid = .{ 3.6, 2.7, 7.1 },
+        .shape = .{ .ellipsoid = .{ .radii = .{ 0.62, 0.62, 0.62 } } },
+    });
 
     // Emissive orbs: 3 moving hero orbs (warm / cyan / green) above the centre
     // plus 7 drifting emitters scattered through the dim gallery.
