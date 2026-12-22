@@ -816,16 +816,16 @@ fn halfPrepMain(@builtin(global_invocation_id) gid: vec3u) {
     let hp = gid.y * halfW + gid.x;
     let baseHalf = hp * MAX_HITS;
     let hitVecBase = res.x * res.y * MAX_HITS * 2u;
-    let x0 = gid.x * 2u;
-    let y0 = gid.y * 2u;
+    let x0 = gid.x * 4u;
+    let y0 = gid.y * 4u;
 
     for (var layer = 0u; layer < MAX_HITS; layer++) {
         var have = false;
         var bestPos = vec3f(0.0);
         var bestN = vec3f(0.0);
         var bestDepth = 1e9;
-        for (var sy = 0u; sy < 2u; sy++) {
-            for (var sx = 0u; sx < 2u; sx++) {
+        for (var sy = 0u; sy < 4u; sy++) {
+            for (var sx = 0u; sx < 4u; sx++) {
                 let px = x0 + sx;
                 let py = y0 + sy;
                 if (px >= res.x || py >= res.y) { continue; }
@@ -952,7 +952,8 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
     let lightCount = camera.shadow_dim.z;
     if (halfW == 0u || halfH == 0u || lightCount == 0u) { return out; }
     let depth = length(pos - camera.pos.xyz);
-    let hcoord = (vec2f(pixel) + vec2f(0.5)) * 0.5;
+    // Shadow texels are 4x4 full-res pixel blocks (camera.shadow_dim = quarter res).
+    let hcoord = (vec2f(pixel) + vec2f(0.5)) * 0.25;
     let f = hcoord - vec2f(0.5);
     let i0 = vec2i(floor(f));
     let fr = f - vec2f(i0);
