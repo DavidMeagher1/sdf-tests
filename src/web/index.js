@@ -58,8 +58,8 @@ const state = {
     volEnabled: params.get("vol") !== "0",
     volTint: parseVolTint(params.get("voltint") ?? "strong"),
     volEmit: params.get("volemit") === "1",
-    volDensity: parseClamped(params.get("voldensity"), 0.06, 0, 1.0),
-    volStrength: parseClamped(params.get("volstrength"), 7.0, 0, 32.0),
+    volDensity: parseClamped(params.get("voldensity"), 0.03, 0, 1.0),
+    volStrength: parseClamped(params.get("volstrength"), 5.0, 0, 32.0),
     volExtinction: parseClamped(params.get("volext"), 0.12, 0, 8.0),
     volPhase: parseClamped(params.get("volg"), 0.45, -0.9, 0.9),
     volRange: parseClamped(params.get("volrange"), 28.0, 1, 80.0),
@@ -189,6 +189,8 @@ async function initWebGPU() {
             { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+            { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 96 } },
         ],
     });
     const reflPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [reflBindGroupLayout] });
@@ -295,12 +297,12 @@ async function initWebGPU() {
     // Volumetric lighting buffers: compact root-light list + emissive emitters
     // (filled from the program/materials each frame), world-space tinted light
     // transmittance grid, and quarter-res screen scattering/transmittance.
-    const VOL_GRID_X = 40, VOL_GRID_Y = 24, VOL_GRID_Z = 40;
+    const VOL_GRID_X = 40, VOL_GRID_Y = 24, VOL_GRID_Z = 40, VOL_GRID_STRIDE = 9;
     const VOL_MAX_LIGHTS = 8, VOL_MAX_EMITTERS = 24;
     const VOL_STRUCT_U8 = 48, VOL_EMIT_U8 = 32;
     const volLightsBuffer = device.createBuffer({ size: VOL_MAX_LIGHTS * VOL_STRUCT_U8, usage: S.STORAGE | S.COPY_DST });
     const volEmittersBuffer = device.createBuffer({ size: VOL_MAX_EMITTERS * VOL_EMIT_U8, usage: S.STORAGE | S.COPY_DST });
-    const volGridBuffer = device.createBuffer({ size: VOL_GRID_X * VOL_GRID_Y * VOL_GRID_Z * VOL_MAX_LIGHTS * 16, usage: S.STORAGE });
+    const volGridBuffer = device.createBuffer({ size: VOL_GRID_X * VOL_GRID_Y * VOL_GRID_Z * VOL_GRID_STRIDE * 16, usage: S.STORAGE });
     const volW = (resW + 3) >> 2;
     const volH = (resH + 3) >> 2;
     const volBuf = device.createBuffer({ size: Math.max(volW * volH * 16, 16), usage: S.STORAGE | S.COPY_DST });
@@ -419,6 +421,8 @@ async function initWebGPU() {
             { binding: 5, resource: { buffer: gbufBuffer } },
             { binding: 6, resource: { buffer: hitCountBuffer } },
             { binding: 7, resource: { buffer: reflBuf } },
+            { binding: 8, resource: { buffer: volGridBuffer } },
+            { binding: 9, resource: { buffer: volParamsBuffer } },
         ],
     });
     const compBindGroup = device.createBindGroup({

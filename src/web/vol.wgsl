@@ -19,6 +19,9 @@ const PI: f32 = 3.14159265359;
 const EMPTY: f32 = 1e9;
 const MAX_VOL_LIGHTS: u32 = 8u;
 const MAX_VOL_EMITTERS: u32 = 24u;
+const VOL_GRID_STRIDE: u32 = 9u;
+const GRID_SCATTER_SLOT: u32 = 8u;
+const INV_4PI: f32 = 0.07957747;
 const VOL_STEPS: u32 = 20u;
 const VOL_SHADOW_STEPS: u32 = 16u;
 const MAX_CELL_SKIPS: u32 = 128u;
@@ -248,14 +251,14 @@ fn sampleVolGrid(p: vec3f, slot: u32) -> vec3f {
     let iz1 = i1.z * dim.x * dim.y;
     let iy0 = i0.y * dim.x;
     let iy1 = i1.y * dim.x;
-    let c000 = volGrid[(iz0 + iy0 + i0.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c100 = volGrid[(iz0 + iy0 + i1.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c010 = volGrid[(iz0 + iy1 + i0.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c110 = volGrid[(iz0 + iy1 + i1.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c001 = volGrid[(iz1 + iy0 + i0.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c101 = volGrid[(iz1 + iy0 + i1.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c011 = volGrid[(iz1 + iy1 + i0.x) * MAX_VOL_LIGHTS + slot].rgb;
-    let c111 = volGrid[(iz1 + iy1 + i1.x) * MAX_VOL_LIGHTS + slot].rgb;
+    let c000 = volGrid[(iz0 + iy0 + i0.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c100 = volGrid[(iz0 + iy0 + i1.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c010 = volGrid[(iz0 + iy1 + i0.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c110 = volGrid[(iz0 + iy1 + i1.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c001 = volGrid[(iz1 + iy0 + i0.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c101 = volGrid[(iz1 + iy0 + i1.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c011 = volGrid[(iz1 + iy1 + i0.x) * VOL_GRID_STRIDE + slot].rgb;
+    let c111 = volGrid[(iz1 + iy1 + i1.x) * VOL_GRID_STRIDE + slot].rgb;
     let d00 = mix(c000, c100, f.x);
     let d10 = mix(c010, c110, f.x);
     let d01 = mix(c001, c101, f.x);
@@ -277,13 +280,15 @@ fn volGridMain(@builtin(global_invocation_id) gid: vec3u) {
     let p = VP.gridMin.xyz + (vec3f(f32(cx), f32(cy), f32(cz)) + vec3f(0.5)) / dimf * VP.gridSize.xyz;
     let lightCount = min(VP.gridDim.w, MAX_VOL_LIGHTS);
     let gain = VP.tint.x;
-    let slotBase = cell * MAX_VOL_LIGHTS;
+    let slotBase = cell * VOL_GRID_STRIDE;
+    var source = vec3f(0.0);
     for (var i = 0u; i < lightCount; i++) {
         let light = volLights[i];
         let isDir = light.posDir.w > 0.5;
         var l: vec3f;
         var max_t: f32;
         var dist: f32;
+        var att = 1.0;
         if (isDir) {
             l = normalize(light.posDir.xyz);
             max_t = light.params.x;
@@ -293,11 +298,30 @@ fn volGridMain(@builtin(global_invocation_id) gid: vec3u) {
             dist = length(to);
             l = to / max(dist, 1e-4);
             max_t = min(dist, light.params.x);
+            let w = clamp(1.0 - dist * light.color.w, 0.0, 1.0);
+            att = w * w / max(dist * dist + 0.25, 0.01);
         }
         let sharpness = coneSharpness(isDir, dist, light.params.y);
         let t = bounceConeTint(p, l, max_t, sharpness, gain);
         volGrid[slotBase + i] = vec4f(max(t, vec3f(0.0)), 1.0);
+        // Direction-independent single-scatter source used by reflection
+        // rays (mirror/metal reflections integrate the medium along the
+        // reflected path without re-evaluating every light there).
+        source += light.color.rgb * att * max(t, vec3f(0.0)) * INV_4PI;
     }
+    let emitCount = min(u32(max(VP.gridSize.w, 0.0)), MAX_VOL_EMITTERS);
+    let emitScale = max(VP.tint.y, 0.0);
+    if (emitCount > 0u) {
+        for (var e = 0u; e < emitCount; e++) {
+            let em = volEmitters[e];
+            let d = em.posRadius.xyz - p;
+            let d2 = dot(d, d);
+            let r = max(em.posRadius.w, 1e-3);
+            let att = (r * r) / max(d2 + r * r, 1e-4);
+            source += em.color.rgb * (emitScale * att * INV_4PI);
+        }
+    }
+    volGrid[slotBase + GRID_SCATTER_SLOT] = vec4f(max(source, vec3f(0.0)), 0.0);
 }
 
 // Screen-space low-res volume: integrate single scattering along the camera ray
