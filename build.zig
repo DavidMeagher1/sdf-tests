@@ -256,6 +256,43 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_rc3dstress_js.step);
     b.getInstallStep().dependOn(&install_rc3dstress_controls.step);
 
+    // Reflection stress hall: standalone wasm + page using the app's RC +
+    // reflection + composite pipeline, served from zig-out/reflstress.
+    const reflstress_exe = b.addExecutable(.{
+        .name = "reflstress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/reflstress.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    reflstress_exe.entry = .disabled;
+    reflstress_exe.rdynamic = true;
+    const install_reflstress_exe = b.addInstallFileWithDir(
+        reflstress_exe.getEmittedBin(),
+        .{ .custom = "reflstress" },
+        "reflstress.wasm",
+    );
+    const install_reflstress_html = b.addInstallFileWithDir(
+        b.path("src/reflstress/index.html"),
+        .{ .custom = "reflstress" },
+        "index.html",
+    );
+    const install_reflstress_js = b.addInstallFileWithDir(
+        b.path("src/reflstress/index.js"),
+        .{ .custom = "reflstress" },
+        "index.js",
+    );
+    const install_reflstress_controls = b.addInstallFileWithDir(
+        b.path("src/reflstress/camera_controls.js"),
+        .{ .custom = "reflstress" },
+        "camera_controls.js",
+    );
+    b.getInstallStep().dependOn(&install_reflstress_exe.step);
+    b.getInstallStep().dependOn(&install_reflstress_html.step);
+    b.getInstallStep().dependOn(&install_reflstress_js.step);
+    b.getInstallStep().dependOn(&install_reflstress_controls.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.
