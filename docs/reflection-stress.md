@@ -224,3 +224,39 @@ out of 255 (0.02-0.03% of pixels >8/255).
   surfaces). Quarter-res mirror resolution can soften/remove thin reflected
   features at distance (e.g. slim window mullions in a mirror) while direct
   view shows them; this is the accepted quarter-res trade-off, not a ray miss.
+
+## Volumetric lighting + window lab (2026-12-22, `stress-tests`)
+
+`feature/volumetric-lighting` merged to `main` (`87d2760`), synced here with
+`5504f89`. Design/controls/quality notes: `docs/volumetric-lighting.md`.
+
+- New lab scene: `/reflstress/?scene=window` (static dark room, stained-glass
+  window with red/neutral/green/blue panes + steel mullions, strong
+  directional key outside, colored volumetric shafts, ceramic/mirror spheres,
+  translucent orange sphere, gold cube, weak fill). Controls: `?voltint=shadow|
+  strong|<gain>`, `?voldensity=`, `?volstrength=`, `?volext=`, `?volg=`,
+  `?volrange=`, `?volemit=1`, `?volemitscale=`, `?vol=0`, `?cam=x,y,z,tx,ty,tz`.
+  Defaults for the window scene: density 0.08, strength 11, `voltint=strong`.
+- Passes: `volGridMain` (24x16x24 world grid, 16-step cone tint, up to 8
+  lights + scatter-source slot), `volMain` (quarter-res, 20 steps,
+  HG phase), `reflFogMain` (separate pass, 4 steps along reflection rays).
+  `vol` and `reflFog` have their own timestamp buckets.
+- Measured (720x480, scale 1, one visible tab; GPU load drifted, ranges are
+  samples):
+  - Window lab: 120 fps, total 6.5-7.6 ms, vol 0.33-0.46 ms, reflFog 0.13 ms.
+  - Gallery `/web/`: vol 0.59-0.66 ms (grid ~0.46), reflFog 0.07-0.13 ms,
+    total 10.88-11.60 ms / 77-87 fps under load; `?vol=0` 9.83-11.21 ms /
+    93-96 fps. Mirrors `/web/?scene=mirrors`: vol 0.72 ms, reflFog 0.13 ms,
+    total 9.24 ms / 112 fps (93.7-108.6 fps other samples).
+  - Stress hall defaults (6 lights): `?n=1..5` default mirror view 93-101 fps,
+    total 9.37-10.88 ms, vol 0.85-1.05 ms, reflFog 0.07-0.13 ms.
+  - Back-of-room camera `(0,4.85,10.2)`: n=3 ~83 fps / 11.67 ms; n=5 ~61 fps /
+    17.89 ms, refl 6.03 ms, vol ~1.05 ms, reflFog 0.13 ms. **Below the 90 fps
+    stress target**; with `vol=0` n=5 back was ~69.5 fps in the same loaded
+    session, so the dominant cost is the layer-aware reflection pass tracing
+    5-6 primary pane layers (the earlier layer-aware table above was measured
+    with the stress page still dispatching one reflection layer; the lab now
+    dispatches all `REFL_LAYERS = 6` correctly). This is a follow-up for the
+    reflection-layer performance work, not claimed as complete here.
+- Host tests pass on `stress-tests` (64/64); browser console: 0 errors,
+  `shaderLog` empty; `?vol=0` disables direct + reflection fog exactly.

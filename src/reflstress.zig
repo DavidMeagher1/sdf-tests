@@ -12,6 +12,8 @@ pub const raymarch_shader = @embedFile("web/shader.wgsl");
 pub const rc_shader = @embedFile("web/rc.wgsl");
 pub const comp_shader = @embedFile("web/comp.wgsl");
 pub const refl_shader = @embedFile("web/refl.wgsl");
+pub const reflfog_shader = @embedFile("web/reflfog.wgsl");
+pub const vol_shader = @embedFile("web/vol.wgsl");
 pub var print_buffer: [1024 * 1024]u8 = undefined;
 
 const allocator = std.heap.wasm_allocator;
@@ -97,7 +99,7 @@ export fn _set_light_scale(scale: f32) void {
 }
 
 export fn _set_scene(mode: u32) void {
-    scene_mode = std.math.clamp(mode, 0, 5);
+    scene_mode = std.math.clamp(mode, 0, 6);
 }
 
 export fn light_scale_get() f32 {
@@ -142,6 +144,9 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.55, 0.55, 0.58, 1.0 }, .params = .{ 0.0, 0.85, 0.30, 1.50 } }, // 20 matte room wall/floor
     .{ .albedo = .{ 0.82, 0.84, 0.88, 1.0 }, .params = .{ 0.0, 0.90, 0.25, 1.50 }, .emission = .{ 1.00, 0.98, 0.95, 0.55 } }, // 21 studio backdrop
     .{ .albedo = .{ 1.00, 0.92, 0.78, 1.0 } }, // 22 point light: mirror key
+    .{ .albedo = .{ 0.95, 0.20, 0.15, 0.32 }, .params = .{ 0.0, 0.08, 0.90, 1.45 } }, // 23 red stained glass
+    .{ .albedo = .{ 0.20, 0.90, 0.35, 0.32 }, .params = .{ 0.0, 0.08, 0.90, 1.45 } }, // 24 green stained glass
+    .{ .albedo = .{ 0.25, 0.45, 1.00, 0.32 }, .params = .{ 0.0, 0.08, 0.90, 1.45 } }, // 25 blue stained glass
 };
 
 const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 };
@@ -176,6 +181,22 @@ export fn refl_shader_ptr() [*]const u8 {
 
 export fn refl_shader_len() usize {
     return refl_shader.len;
+}
+
+export fn reflfog_shader_ptr() [*]const u8 {
+    return reflfog_shader.ptr;
+}
+
+export fn reflfog_shader_len() usize {
+    return reflfog_shader.len;
+}
+
+export fn vol_shader_ptr() [*]const u8 {
+    return vol_shader.ptr;
+}
+
+export fn vol_shader_len() usize {
+    return vol_shader.len;
 }
 
 export fn _set_rc(w0: u32, h0: u32, az0: u32, pol0: u32, levels: u32, t0: f32) void {
@@ -380,6 +401,66 @@ fn buildScene() !void {
     }
 }
 
+// Volumetric window lab (?scene=window): dark room with a stained-glass
+// window; a strong warm-white directional key from outside casts colored
+// volumetric shafts through red, neutral, green and blue panes into the haze,
+// with a few objects and a mirror sphere in/around the beam.
+fn buildWindowScene() !void {
+    scene.tree_3d = try sdf.Tree(3).init(allocator);
+    scene.tree_2d = try sdf.Tree(2).init(allocator);
+    objs = .empty;
+    scene_extent = 0.0;
+    grid_scale = 1.0;
+    camera.fov = 1.35;
+
+    // Room shell: x [-5.5, 5.5], y [0, 5], z [-5, 6].
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, -0.5, 0.5 }, .shape = .{ .orthotope = .{ .half = .{ 5.75, 0.5, 5.75 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, 5.25, 0.5 }, .shape = .{ .orthotope = .{ .half = .{ 5.75, 0.25, 5.75 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ -5.5, 2.5, 0.5 }, .shape = .{ .orthotope = .{ .half = .{ 0.25, 2.5, 5.75 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 5.5, 2.5, 0.5 }, .shape = .{ .orthotope = .{ .half = .{ 0.25, 2.5, 5.75 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, 2.5, 6.25 }, .shape = .{ .orthotope = .{ .half = .{ 5.75, 2.5, 0.25 } } } });
+
+    // Window wall z = -4.75, opening x [-1.7, 1.7], y [0.35, 3.25].
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ -3.6, 2.5, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 1.9, 2.5, 0.25 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 3.6, 2.5, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 1.9, 2.5, 0.25 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, 0.175, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 1.7, 0.175, 0.25 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, 4.125, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 1.7, 0.875, 0.25 } } } });
+
+    // Four stained-glass panes: red, neutral glass, green, blue.
+    const pane_mats = [_]u32{ 23, 18, 24, 25 };
+    const pane_x = [_]f32{ -1.275, -0.425, 0.425, 1.275 };
+    for (pane_x, 0..) |px, pi| {
+        try scene.tree_3d.append(allocator, .{ .material = pane_mats[pi], .centroid = .{ px, 1.8, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 0.405, 1.43, 0.035 }, .round = 0.015 } } });
+    }
+    for ([_]f32{ -1.7, -0.85, 0.0, 0.85, 1.7 }) |mx| {
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ mx, 1.8, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 0.04, 1.48, 0.07 } } } });
+    }
+    for ([_]f32{ 0.3, 3.3 }) |my| {
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ 0.0, my, -4.75 }, .shape = .{ .orthotope = .{ .half = .{ 1.76, 0.05, 0.07 } } } });
+    }
+
+    // Bright backdrop outside the window so the stained glass reads.
+    try scene.tree_3d.append(allocator, .{ .material = 21, .centroid = .{ 0.0, 2.4, -6.6 }, .shape = .{ .orthotope = .{ .half = .{ 3.6, 2.4, 0.1 } } } });
+
+    // Objects in the room / beam.
+    try scene.tree_3d.append(allocator, .{ .material = 15, .centroid = .{ -0.35, 0.55, -0.9 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.55, 0.55, 0.55 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 19, .centroid = .{ 1.25, 0.65, -1.9 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.65, 0.65, 0.65 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 0, .centroid = .{ -1.55, 0.5, 0.5 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.5, 0.5, 0.5 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 14, .centroid = .{ 1.6, 0.4, 1.1 }, .shape = .{ .orthotope = .{ .half = .{ 0.35, 0.4, 0.35 }, .round = 0.06 } } });
+
+    // Strong warm-white key from outside/above-left through the window.
+    try scene.tree_3d.append(allocator, .{
+        .material = 3,
+        .shape = .{ .light_directional = .{ .direction = .{ 0.14, 0.55, -1.0 }, .intensity = 3.0 * light_scale, .angle = 0.045 } },
+    });
+    // Weak warm fill so the room is not completely black outside the beam.
+    try scene.tree_3d.append(allocator, .{
+        .material = 8,
+        .centroid = .{ 2.2, 3.5, 3.2 },
+        .shape = .{ .light_point = .{ .intensity = 1.4 * light_scale, .range = 11.0, .radius = 0.16 } },
+    });
+}
+
 // Reflection stress hall (?n=1..5): camera fills the view with a mirror wall;
 // behind the camera are rows of alternating glass / translucent-metal panes
 // with steel frames, contact objects resting near the floor, floating mixed
@@ -574,7 +655,9 @@ fn buildRcLayout() void {
 }
 
 export fn _init() void {
-    if (scene_mode >= 1) {
+    if (scene_mode == 6) {
+        buildWindowScene() catch |e| print("window scene error: {}\n", .{e}) catch {};
+    } else if (scene_mode >= 1) {
         buildReflStress(scene_mode) catch |e| print("reflstress scene error: {}\n", .{e}) catch {};
     } else {
         buildScene() catch |e| print("scene error: {}\n", .{e}) catch {};
@@ -609,6 +692,11 @@ export fn _update(time: f32) void {
         camera.tar[0] = cam_override_tar[0];
         camera.tar[1] = cam_override_tar[1];
         camera.tar[2] = cam_override_tar[2];
+    } else if (scene_mode == 6) {
+        // Volumetric window lab camera: sees the stained-glass window and the
+        // colored shafts slanting down across the room.
+        camera.pos = .{ 2.6, 1.75, 3.4, 0.0 };
+        camera.tar = .{ -0.4, 1.2, -2.2, 0.0 };
     } else if (scene_mode >= 1) {
         // Full-screen mirror view for the reflection stress hall.
         camera.pos = .{ 0.0, 2.7, -4.15, 0.0 };
@@ -618,6 +706,13 @@ export fn _update(time: f32) void {
         const z = @max(@as(f32, 3.5), scene_extent * 0.5 + 2.6);
         camera.pos = .{ 0.0, 2.35, z, 0.0 };
         camera.tar = .{ 0.0, 1.15, 0.0, 0.0 };
+    }
+
+    // Volumetric window lab is static: keep camera ray tiles in sync and skip
+    // the gallery/stress orb and point-light animation.
+    if (scene_mode == 6) {
+        encodeScene() catch {};
+        return;
     }
 
     for (objs.items) |o| {

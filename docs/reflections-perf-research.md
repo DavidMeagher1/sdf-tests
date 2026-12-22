@@ -328,6 +328,23 @@ target) are recorded in `docs/reflection-stress.md`. The extra cost is the
 per-layer reflection trace and composite resolve; no stress settings, lights,
 bounces, shadow steps, resolution, or scene content were reduced.
 
+### 5.2 Volumetric lighting performance note (2026-12-22)
+
+`feature/volumetric-lighting` (`87d2760`) adds a world-space 24x16x24 light
+transmittance/tint + scatter-source grid (`volGridMain`, 16-step sparse-brick
+cone march per cell/light), a quarter-res 20-step screen ray march
+(`volMain`), and a separate 4-step `reflFogMain` pass for reflection paths.
+App cost is ~0.6-0.7 ms (`vol` + `reflFog`) at 720x480; gallery defaults
+measured 77-87 fps under load vs 93-96 fps with `?vol=0` in the same session;
+mirrors ~94-112 fps; `/reflstress/?n=1..5` default 93-101 fps. The stress
+back-of-room n=5 view is ~61 fps, dominated by layer-aware reflection tracing
+(5-6 primary pane layers, ~6 ms) rather than volumetrics (~1.2 ms); see
+`docs/reflection-stress.md` for the table and the action item. Grid resolution
+was reduced from 40x24x40 to 24x16x24 after screenshot comparison (soft fog
+tints unchanged at normal scale); `reflFogMain` was split out of `refl.wgsl`
+because inlining it caused ~3x reflection-pass slowdown from register pressure
+even with the medium disabled.
+
 ## 6. References
 
 - Epic Games, *Lumen Technical Details* (UE5 docs): screen traces, software
