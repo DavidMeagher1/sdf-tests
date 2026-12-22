@@ -547,8 +547,8 @@ export fn _take_static_dirty() u32 {
 export fn _set_scale(scale: f32) void {
     const s = std.math.clamp(scale, 0.25, 1.0);
     camera.res = .{ @round(720.0 * s), @round(480.0 * s) };
-    camera.shadow_dim[0] = (@as(u32, @intFromFloat(camera.res[0])) + 1) / 2;
-    camera.shadow_dim[1] = (@as(u32, @intFromFloat(camera.res[1])) + 1) / 2;
+    camera.shadow_dim[0] = (@as(u32, @intFromFloat(camera.res[0])) + 3) / 4;
+    camera.shadow_dim[1] = (@as(u32, @intFromFloat(camera.res[1])) + 3) / 4;
 }
 
 // Baked SDF volume setup (Claybook / UE mesh distance field style):
