@@ -74,6 +74,14 @@ const MAX_INTERVAL_ITERS: u32 = 128u;
 const MAX_CELL_SKIPS: u32 = 128u;
 const MAX_SPEC_BOUNCES: u32 = 3u;
 const MIN_BOUNCE_WEIGHT: f32 = 0.05;
+// Receiver importance gate (docs/reflections-perf-research.md §3A): skip the
+// trace when the reflection channel's bounded contribution is negligible.
+// Mirrors/glossy metals/glass are far above this; matte walls, backdrop and
+// very rough low-F0 dielectrics fall below and return the sky-based
+// environment term instead. HIT_SHADE_MIN skips full direct shading for
+// nearly transparent residual layers (emission + ambient kept).
+const REFL_IMPORTANCE_MIN: f32 = 0.012;
+const HIT_SHADE_MIN: f32 = 0.006;
 
 fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
     let base = slot * BRICK_STRIDE;
@@ -474,6 +482,15 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
     let R = reflect(-V, n);
     let ro = pos + n * REFL_OFFSET;
     let sky = skyRadiance(R);
+    let blur0 = clamp(roughness * roughness * 0.85, 0.0, 0.85);
+    let fenv0 = max(envBRDFApprox(f0, roughness, nov), vec3f(0.0));
+    let gate = max(fenv0.r, max(fenv0.g, fenv0.b)) * (1.0 - blur0) * gp.w;
+    if (gate < REFL_IMPORTANCE_MIN) {
+        // Cheap environment approximation for matte/low-F0 receivers; the
+        // traced-scene part is below the visibility threshold.
+        reflBuf[idx] = vec4f(fenv0 * sky, 1.0);
+        return;
+    }
     // World-space bounce loop (recursive camera-ray model, unrolled since WGSL
     // has no recursion): every reflection ray does the same job as the primary
     // ray — alpha thin-shell trace, direct PBR shading, emission and ambient —
@@ -505,14 +522,19 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
             }
             let hm = materials[min(hit.mat, matCount - 1u)];
             let hop = clamp(hm.albedo.a, 0.0, 1.0);
-            let surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -ray_d);
             let wgt = throughput * trans * hop;
+            let hbase = max(hm.albedo.rgb, vec3f(0.0));
+            let hmetal = clamp(hm.params.x, 0.0, 1.0);
+            let hem = max(hm.emission.rgb, vec3f(0.0)) * max(hm.emission.a, 0.0);
+            let wmax = max(wgt.r, max(wgt.g, wgt.b));
+            var surf = hem + hbase * (1.0 - hmetal) * 0.12;
+            if (wmax >= HIT_SHADE_MIN) {
+                surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -ray_d);
+            }
             radiance += wgt * surf;
 
-            let hmetal = clamp(hm.params.x, 0.0, 1.0);
             let hrough = clamp(hm.params.y, 0.04, 1.0);
             let hspec = clamp(hm.params.z, 0.0, 1.0);
-            let hbase = max(hm.albedo.rgb, vec3f(0.0));
             let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
             let hnov = clamp(dot(hit.n, -ray_d), 0.001, 1.0);
             let fenv_h = max(envBRDFApprox(hf0, hrough, hnov), vec3f(0.0));
@@ -543,8 +565,6 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
     }
     // Roughness approximation: blend the mirror trace toward sky radiance in
     // the reflection direction (no multi-ray glossy lobe yet).
-    let blur = clamp(roughness * roughness * 0.85, 0.0, 0.85);
-    radiance = mix(radiance, sky, blur);
-    let fenv = envBRDFApprox(f0, roughness, nov);
-    reflBuf[idx] = vec4f(max(fenv * radiance, vec3f(0.0)), 1.0);
+    radiance = mix(radiance, sky, blur0);
+    reflBuf[idx] = vec4f(max(fenv0 * radiance, vec3f(0.0)), 1.0);
 }
