@@ -1,7 +1,9 @@
 # Shadow lab
 
-Status: work in progress on `feature/shadow-lab`. The lab is a separate page;
-`src/web/shader.wgsl` and the app are unchanged.
+Status: lab verified; the winning `source` variant (per-light source sizes) is
+now integrated into the app and stress shadow path (`src/web/shader.wgsl`,
+light encoding in `sdf.zig`/`encode.zig`). The lab remains the separate
+comparison page for quality and performance experiments.
 
 Goal: measure shadow quality honestly against a brute-force reference before
 changing the production shadow path. The lab reuses the app's sparse brick
@@ -62,7 +64,7 @@ in radians, point radius; shown in the stats line):
 
 | flags | name | penumbra / tint / softness |
 |---|---|---|
-| 0 | `baseline` | exact app `coneShadow` + `tintFor`: global `SHADOW_SOFTNESS=4`, closest occluder material |
+| 0 | `baseline` | pre-integration app `coneShadow` + `tintFor`: global `SHADOW_SOFTNESS=4`, closest occluder material |
 | 1 | `iq` | IQ improved soft shadows: `y = h^2/(2 ph)`, `d = sqrt(h^2-y^2)`, `res = k d / max(t-y, eps)` (https://iquilezles.org/articles/rmshadows/) |
 | 2 | `beer` | incremental Beer-Lambert multi-occluder tint: `T *= T_mat^delta` for each visibility reduction |
 | 4 | `source` | per-light source size sets `k`: directional `1/tan(angle)`, point `distance / radius` |
@@ -74,11 +76,11 @@ upsample + full-res silhouette fallback, and full 720x480 resolution. `beer`
 initially mixed `1 -> T_mat` linearly per step, which under-occludes because
 the deltas multiply; the corrected variant uses the exponential form.
 
-Handoff to integration: `source` (flags 4) is the only tested change that beat
-the baseline clearly on both scenes. It still needs light source sizes in the
-app/stress data path (the light `Instr` has no size field today); the lab
-keeps them in a separate `lightInfo` uniform, which is not part of the app
-shader.
+Selected for integration: `source` (flags 4) is the only tested change that beat
+the baseline clearly on both scenes. The other variants stay lab-only. The app
+now carries per-light source sizes directly in the light encoding; the lab
+keeps its own `lightInfo` uniform so existing lab URLs/overrides are unchanged
+and the analytic reference can use the same sizes.
 
 ## Reference
 
@@ -196,18 +198,60 @@ extra uniform read/multiply). The closeup first sample was slower (72.8 fps
 baseline) before settling; the lab's 93 fps n=32 overview after `setN(32)` is
 consistent with the table.
 
+## App/stress integration (source variant)
+
+Implemented after the lab results above:
+
+- `src/sdf.zig`: light shapes gained `light_point.radius` (world-space source
+  radius, default 0.18) and `light_directional.angle` (radians half-angle,
+  default 0.07). No comments were added to `sdf.zig`.
+- `src/encode.zig`: the existing unused `params0.w` slot now stores the source
+  size for both light kinds (point radius or directional angle). `Instr` stays
+  80 bytes; no new buffer, binding, or JS binding-layout change. Tests updated
+  in `src/test.encode.zig` (including explicit radius/angle values).
+- `src/web/shader.wgsl`: removed the global `SHADOW_SOFTNESS=4`. New
+  `coneSharpness(lightKind, dist, sourceSize)` derives the cone sharpness:
+  directional `1/tan(clamp(angle, 0.002, 1.2))`, point
+  `dist / max(radius, 0.002)`, clamped to `[0.25, 128]`. Both the half-res
+  `shadowFlatMain` and the full-res `shadowTint`/`shadeDeferred` fallback use
+  the same function. Step counts (24/12), all lights, 6 hits, half-res trace,
+  depth/normal-aware upsample and full resolution are unchanged. The shadow
+  buffer layout and `coneShadow` tint formula are unchanged.
+- Scene source sizes:
+  - app (`src/main.zig`): directional angle 0.07 rad, point radius 0.18;
+  - stress (`src/stress.zig`): directional angle 0.07 rad, point radii
+    0.12 / 0.30 / 0.06 times `grid_scale` (same values as the lab `grid`
+    scene);
+  - shadow lab (`src/shadowlab.zig`): still uses its own `lightInfo` uniform
+    and URL overrides; unchanged behavior.
+
+Verification after integration (720x480, scale 1, one visible tab):
+
+- `zig build test`: host tests pass (50/50).
+- App `/web/`: 119.8 fps average over a 2.5 s rAF window, worst frame 9.2 ms;
+  no browser console errors; transparent shell/hole screenshot unchanged in
+  structure.
+- Stress `/stress/?n=32`: overview 113.7-119.9 fps; closeup
+  (`?view=close`) 66.4-77.7 fps across six 650 ms windows (previous closeup
+  range on this branch was ~61-70 fps); no console errors.
+- Lab grid A/B (same page, 4 samples per variant): n=32 overview all variants
+  hit the 120 fps cap; closeup source/baseline GPU totals within ~11-12 ms
+  noise (tables above). The app and stress pages do not expose timestamp
+  queries, so the controlled per-pass comparison remains the lab run; fps
+  checks are the app/stress end-to-end confirmation.
+
 ## Next steps
 
-1. Decide the integration shape for per-light source size: add a source-size
-   field to light encoding (directional half-angle, point radius), or map it
-   from the existing material/intensity slots. Then port the `source` variant
-   into `src/web/shader.wgsl` (and stress) with source sizes per light, and
-   re-measure the app + stress in the lab before/after.
-2. Diagnose the shared max-error edge pixels (half-res upsample vs reference
+1. Diagnose the shared max-error edge pixels (half-res upsample vs reference
    ray-start/contact). If it is upsample leakage, consider sharper silhouette
    fallback rather than lowering resolution or steps.
-3. Revisit multi-occluder tint with an actual shell-crossing tracer over the
+2. Revisit multi-occluder tint with an actual shell-crossing tracer over the
    analytic/BVH surface list instead of incremental cone deltas; the current
    per-sample material lookup in `coneShadow` is only a nearest-sample guess.
-4. Keep temporal accumulation out until the deterministic variants are settled;
+3. Keep temporal accumulation out until the deterministic variants are settled;
    every current variant is single-frame and ghost-free.
+4. Consider cleaning up the lab to read source sizes from the encoded lights
+   instead of a duplicate `lightInfo` uniform, if the URL override convenience
+   is no longer needed.
+5. Sync branches per policy (`main` must stay stress-free; `stress-tests`
+   carries the stress harness; then revisit the parked RC integration plan).

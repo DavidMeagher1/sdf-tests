@@ -132,13 +132,13 @@ fn buildScene() !void {
     });
     try scene.tree_3d.append(allocator, .{
         .material = 3,
-        .shape = .{ .light_directional = .{ .direction = .{ -0.7, 1.0, 0.4 }, .intensity = 1.0 } },
+        .shape = .{ .light_directional = .{ .direction = .{ -0.7, 1.0, 0.4 }, .intensity = 1.0, .angle = 0.07 } },
     });
     light_idx = @intCast(scene.tree_3d.items.items.len);
     try scene.tree_3d.append(allocator, .{
         .material = 4,
         .centroid = .{ 2.0, 2.0, 1.0 },
-        .shape = .{ .light_point = .{ .intensity = 8.0, .range = 8.0 } },
+        .shape = .{ .light_point = .{ .intensity = 8.0, .range = 8.0, .radius = 0.18 } },
     });
 }
 

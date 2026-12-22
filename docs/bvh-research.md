@@ -977,5 +977,14 @@ per-light source size is the only variant that clearly beats the baseline
 RMSE 6.13 -> 4.10). IQ triangulation needs continuous sphere-trace spacing and
 breaks on brick jumps/capped steps; Beer accumulation does not improve these
 scenes; a shared few-pixel edge residual (max ~104-167/255) remains. Details,
-tables, perf and next steps: `docs/shadow-lab.md`. App integration is not done
-yet.
+tables, perf and next steps: `docs/shadow-lab.md`.
+
+Integration done: the `source` variant now runs in `src/web/shader.wgsl` for
+the app and stress pages. `sdf.zig` light shapes store `light_point.radius` and
+`light_directional.angle`; `encode.zig` packs them into `params0.w`
+(`Instr` layout unchanged); `coneSharpness` derives per-light cone sharpness
+(clamped `[0.25, 128]`) for both half-res shadows and the full-res fallback.
+Steps (24/12), lights, hits, resolution and the tint formula are unchanged.
+App: 119.8 fps average, no console errors. Stress n=32: overview
+113.7-119.9 fps, closeup 66.4-77.7 fps, no console errors. `iq`/`beer` remain
+lab-only; edge residual diagnosis and branch sync are next.

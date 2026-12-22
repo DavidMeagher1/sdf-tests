@@ -228,20 +228,21 @@ fn build(grid: u32) !void {
 
     try scene.tree_3d.append(allocator, .{
         .material = 3,
-        .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 } },
+        .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0, .angle = 0.07 } },
     });
 
     const point_mats = [_]u32{ 4, 8, 9 };
     const s2 = grid_scale * grid_scale;
     const point_intensity = [_]f32{ 10.0 * s2, 10.0 * s2, 6.0 * s2 };
     const point_range = [_]f32{ 9.0 * grid_scale, 9.0 * grid_scale, 7.0 * grid_scale };
+    const point_radius = [_]f32{ 0.12 * grid_scale, 0.30 * grid_scale, 0.06 * grid_scale };
     var k: usize = 0;
     while (k < 3) : (k += 1) {
         point_lights[k] = @intCast(scene.tree_3d.items.items.len);
         try scene.tree_3d.append(allocator, .{
             .material = point_mats[k],
             .centroid = .{ 2.0, 2.0, 0.0 },
-            .shape = .{ .light_point = .{ .intensity = point_intensity[k], .range = point_range[k] } },
+            .shape = .{ .light_point = .{ .intensity = point_intensity[k], .range = point_range[k], .radius = point_radius[k] } },
         });
     }
 }

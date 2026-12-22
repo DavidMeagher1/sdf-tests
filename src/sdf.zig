@@ -61,10 +61,12 @@ pub fn SDF(comptime D: u8) type {
             light_point: struct {
                 intensity: f32 = 1,
                 range: f32 = 10,
+                radius: f32 = 0.18,
             },
             light_directional: struct {
                 direction: @Vector(3, f32),
                 intensity: f32 = 1,
+                angle: f32 = 0.07,
             },
         },
     };
