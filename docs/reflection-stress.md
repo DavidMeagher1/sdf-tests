@@ -181,3 +181,46 @@ The older per-n table above predates these fixes and is kept as baseline
 history. Below-horizon RC fill skip was approved as a small quality trade-off;
 fixed-time screenshot diff vs pre-optimization baseline was mean abs 0.048-0.093
 out of 255 (0.02-0.03% of pixels >8/255).
+
+## Layer-aware transparent reflections (2026-12-22, `stress-tests`)
+
+`feature/reflections-transparent` (`3fc83eb`, merged to `main`; synced here via
+`8e901d7`). Details in `docs/reflections.md`.
+
+- Quarter-resolution `reflBuf` now holds one slot per primary G-buffer layer
+  (`MAX_HITS = 6`), three vec4 records per layer/quarter-texel: `(radiance.rgb,
+  active)`, `(receiver pos, 0)`, `(receiver normal.xyz, material bits)`.
+  `reflMain` dispatches `z = 6` workgroups per 4x4 block, one per receiver
+  layer, so layers trace in parallel. Layer 0 keeps the block's top-left
+  receiver; deeper layers use a block representative (centered 2x2 preferred,
+  nearest depth, same rule as `halfPrepMain`).
+- Gate: layer 0 traces on `surfImp = max(fenv0) * (1 - blur0)` without the
+  alpha weight (transparent reflective panes still trace the scene/self
+  reflection); deeper layers use `surfImp * layer_weight`, with
+  `REFL_LAYER_WEIGHT_MIN = 0.006` for the environment fallback. Opaque matte
+  surfaces keep the original environment shortcut.
+- `comp.wgsl` resolves and composites reflections for every hit layer
+  (hoisted tap coordinates/weights shared across layers, four taps unrolled).
+  RC indirect remains layer-0 only.
+- Measured (720x480, scale 1, one visible tab, GPU timestamps; samples drifted
+  with GPU load, so same-session baseline A/B is shown):
+
+| view | baseline (same session) | layer-aware transparent reflections |
+|---|---|---|
+| Gallery `/web/` | 105.9-112.5 fps, total 8.19-9.18 ms, refl 1.84-2.16, comp 0.52-0.59 | 95.3-99.3 fps, total 9.37-9.96 ms, refl 3.08-3.41, comp 0.72 (loaded samples 86.9-94.7 fps / 9.83-10.75 ms) |
+| `/reflstress/?n=1..5` default mirror | quarter-res layer 0 unchanged | 110-120 fps, total 7.4-8.6 ms, refl 0.79-2.03, comp 1.38-1.57 |
+| `/reflstress/?n=3` back of room | 101-106 fps (earlier clean run) | 91.1-106.1 fps, total 9.04-10.22 ms, refl 1.31-1.44, comp 0.92-1.31 |
+| `/reflstress/?n=5` back of room | 83.1-93.2 fps, total 10.09-11.14 ms, refl 1.64-2.03, comp 0.72-0.79 | 81.5-90.1 fps, total 10.49-12.19 ms, refl 1.77-1.97, comp 1.05-1.25 |
+
+- n=5 back-of-room remains borderline against the 90 fps stress target under
+  current GPU load; the same-session baseline also measured below 90. The
+  feature adds roughly 0.3 ms there (mostly multi-layer composite/reflection
+  resolve), not from a quality or settings reduction.
+- Mirrors room `/web/?scene=mirrors` default: ~120 fps, total ~7.5 ms, refl
+  1.18 ms. Browser console: 0 errors, `shaderLog` empty; `?refl=0` /
+  `setRefl(false)` still zero out refl. Host tests pass on `main` (59/59) and
+  `stress-tests` (64/64).
+- Known limits: RC indirect stays layer-0 only (probes anchored to layer-0
+  surfaces). Quarter-res mirror resolution can soften/remove thin reflected
+  features at distance (e.g. slim window mullions in a mirror) while direct
+  view shows them; this is the accepted quarter-res trade-off, not a ray miss.

@@ -305,6 +305,29 @@ reflection cost and breaks the 90 fps target on the stress hall and gallery
 - No LOD code was implemented; this note records the measurements and the
   trade-off for later.
 
+### 5.1 Layer-aware transparent reflections (2026-12-22)
+
+`feature/reflections-transparent` (`3fc83eb`) extends the quarter-res
+receiver-aware reflection pipeline from layer 0 to all `MAX_HITS = 6`
+primary layers: one quarter-res slot per layer, `z = 6` workgroup dispatch so
+layer traces run in parallel, layer representative selection (layer 0 keeps
+top-left; deeper layers use centered 2x2 / nearest depth), and a composite
+pass that resolves/composites every hit layer. Layer 0 traces on surface
+reflectivity alone so transparent window panes still show scene/self
+reflections; deeper layers keep a weighted gate (`surfImp * layer_weight`,
+weight floor 0.006) so mirrors/objects behind glass trace while negligible
+residual shells fall back to the environment term. Receiver records are stored
+contiguously (three vec4 per layer/texel) so the full-res resolve avoids
+scattered G-buffer reads; tap coordinates/weights are shared across layers and
+the four taps are unrolled. RC indirect remains layer-0 only.
+
+Measured results and the same-session baseline A/B (gallery 95.3-99.3 fps vs
+105.9-112.5 baseline; default stress n=1..5 110-120 fps; n=5 back-of-room
+81.5-90.1 fps vs 83.1-93.2 baseline under load, borderline at the 90 fps
+target) are recorded in `docs/reflection-stress.md`. The extra cost is the
+per-layer reflection trace and composite resolve; no stress settings, lights,
+bounces, shadow steps, resolution, or scene content were reduced.
+
 ## 6. References
 
 - Epic Games, *Lumen Technical Details* (UE5 docs): screen traces, software
