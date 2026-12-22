@@ -1,5 +1,10 @@
 # Reflection stress hall (`/reflstress/`)
 
+Performance target (user note): **90 fps is the target for all stress tests;
+60 fps is the minimum and near/below 60 is bad.** Aim is good enough and fast.
+Never reach numbers by reducing stress scenes, lights, probes, bounces, shadow
+steps, or settings; `?scale=` is diagnostic only.
+
 Stress-only page on `stress-tests` / `feature/reflection-stress` (not on
 `main`). It runs the app's real pipeline — `web/shader.wgsl`, `web/rc.wgsl`,
 `web/refl.wgsl`, `web/comp.wgsl` — with the bounded world-space bounce loop
