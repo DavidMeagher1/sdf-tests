@@ -64,15 +64,15 @@ fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
             col += weight * diffuse * rcInd[pixel].rgb;
         }
         if (G.reflOn != 0u) {
-            // Resolve the half-resolution reflection buffer with a 4-tap
+            // Resolve the quarter-resolution reflection buffer with a 4-tap
             // receiver-aware bilateral filter: bilinear weights times a
-            // material/normal/position similarity gate against the source
-            // half-texel's layer-0 receiver, so reflections do not bleed
+            // material/normal/position similarity gate against each
+            // quarter-texel's layer-0 receiver, so reflections do not bleed
             // across primary surface edges.
-            let rw2 = (dims.x + 1u) / 2u;
-            let rh2 = (dims.y + 1u) / 2u;
-            let ux = (f32(pix.x) + 0.5) * 0.5 - 0.5;
-            let uy = (f32(pix.y) + 0.5) * 0.5 - 0.5;
+            let rw2 = (dims.x + 3u) / 4u;
+            let rh2 = (dims.y + 3u) / 4u;
+            let ux = (f32(pix.x) + 0.5) * 0.25 - 0.5;
+            let uy = (f32(pix.y) + 0.5) * 0.25 - 0.5;
             let x0 = i32(floor(ux));
             let y0 = i32(floor(uy));
             let fx = ux - f32(x0);
@@ -90,8 +90,8 @@ fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
                     let hx = min(max(u32(clamp(x0 + i32(i), 0, i32(rw2) - 1)), 0u), rw2 - 1u);
                     let hy = min(max(u32(clamp(y0 + i32(j), 0, i32(rh2) - 1)), 0u), rh2 - 1u);
                     let r = reflBuf[hx + hy * rw2].rgb;
-                    let spx = min(hx * 2u, dims.x - 1u);
-                    let spy = min(hy * 2u, dims.y - 1u);
+                    let spx = min(hx * 4u, dims.x - 1u);
+                    let spy = min(hy * 4u, dims.y - 1u);
                     let sp = spy * dims.x + spx;
                     var sim = 0.0;
                     if (hitCount[sp] > 0u) {

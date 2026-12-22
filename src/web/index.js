@@ -265,8 +265,8 @@ async function initWebGPU() {
         usage: S.STORAGE | S.COPY_DST,
     });
     // Half-resolution reflection buffer (see comp.wgsl resolve / docs/reflections.md).
-    const reflW = (resW + 1) >> 1;
-    const reflH = (resH + 1) >> 1;
+    const reflW = (resW + 3) >> 2;
+    const reflH = (resH + 3) >> 2;
     const reflBuf = device.createBuffer({
         size: Math.max(reflW * reflH * 16, 16),
         usage: S.STORAGE | S.COPY_DST,
