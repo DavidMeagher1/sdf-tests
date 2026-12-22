@@ -115,6 +115,19 @@ its reflection pass now costs 3.2-3.7 ms (69.5-84.1 fps, total 11.2-12.4 ms)
 with the 0.10 m voxel, alpha-aware hits, bounce loop, gate and quarter-res
 resolve (half-res baseline was 4.85-5.77 ms, 66.6-76.0 fps).
 
+## Shadow hatching fix (pending acceptance)
+
+On `fix/shadow-gaps-mirror` (this branch + `25a6c27` + `17daff1`, not merged),
+the broken dotted/zigzag shadows on the floor and in mirror reflections were
+traced to `coneShadow` keeping only the tint of the minimum-ratio sample's
+material: thin steel mullions/sills overlap the transparent window panes, so
+rays near both flipped between glass tint and opaque steel black. `coneShadow`,
+`refl.wgsl` and `rc.wgsl` now accumulate per-occluder tint along the ray (same
+steps/lights/sources/resolution); the back-of-room view and mirror close-up
+show continuous soft pane/frame shadows without hatching. Stress-tests mirror
+branch perf: gallery 102-107 fps, stress default 92.7-99.6, back 89.4-91.5
+(720x480 scale 1, 3 samples; see `docs/shadow-lab.md` on `fix/shadow-gaps`).
+
 ## Limitations
 
 - Mirrors use the reflection pass from `feature/mirror-improvements` (bounded
