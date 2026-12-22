@@ -1,8 +1,9 @@
 # Reflections
 
 Status: implemented on `feature/reflections` (off `main` `3cd10f8`, which
-already contains `feature/materials`). **Not merged to `main` yet** per user
-instruction.
+already contains `feature/materials`), merged to `main` at `0afbfcc`, and
+synced into `stress-tests` (merge `539395c`, GGX optimization follow-up
+`39a02a1` / stress sync `342bf14`).
 
 ## Technique
 
@@ -79,6 +80,31 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
   is GPU-only).
 - Browser console: no errors default, with `setRefl(false)`, or with
   `setRc(false)` + reflections on; `shaderLog` empty.
+
+### Stress-test follow-up (after merge)
+
+- First stress closeup run on `stress-tests` exposed a direct-shading
+  regression: 32x32 closeup dropped from ~66-75 fps to ~24 fps after the PBR
+  materials shader was merged. The fix (`39a02a1`, `docs/milestones.md` M9
+  follow-up) folds Smith-Schlick geometry into one visibility divide,
+  precomputes `alpha/a2/k` per material, replaces `pow(x,5)` Fresnel with
+  multiplies and simplifies GGX distribution; the BRDF math is equivalent.
+  Closeup recovered to 64-72 fps on the first run (later runs 58-66 fps under
+  load), no quality constants changed.
+- Stress measurements after merge (720x480, scale 1, one tab):
+  - `/stress/?n=32` overview 94.6-108.7 fps (earlier run 111.9-117.9),
+    `/stress/?n=32&view=close` 46.9 warmup then 58.2-66.4 fps (earlier
+    67.9-72.5), `/stress/?n=8` 101.9-112.6 fps; no console errors.
+  - `/rc3dstress/?ramp=1&hold=1200` completed all steps to n=32 without halt:
+    n=32 avg 94.9 fps, worst 14.3 ms, GPU 10.16 ms; `/rc3dstress/?n=32&view=close`
+    53.9-62.2 fps, GPU 17.63 ms; `?scene=dim` 114.7-118.1 fps, GPU 7.41 ms;
+    no console errors.
+  - `/web/` final merge run: 90.4-104.4 fps, total GPU 8.52-10.03 ms, refl
+    1.51-1.77 ms, rc 1.57-1.90 ms; the earlier feature-branch run was
+    106.6-120 fps / 7.73-8.72 ms. Values drift with GPU load/clocks; no
+    console errors and `shaderLog` empty.
+  - `/shadowlab/?scene=contact&variant=source` 120 fps, no console errors.
+  - Host tests: 61/61 on `stress-tests`, 56/56 on `main`; all six pages build.
 
 ## Limitations / next steps
 

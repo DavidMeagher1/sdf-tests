@@ -1109,8 +1109,15 @@ multi-ray glossy). `comp.wgsl` adds `weight * reflBuf` on layer 0
 (`grid_mats = {0,1,5,6,7,15,13,14}`). Measured default scene: reflections on
 106.6-120 fps / total GPU 7.73-8.72 ms (refl 1.25-1.70 ms); `?refl=0`
 120 fps / 6.49-6.82 ms; `?rc=0` + refl 120 fps / 6.95 ms; host tests 56/56;
-no console errors. Not merged to `main` per user instruction; `stress-tests`
-not updated. Limitations: single mirror bounce, direct+emission hit source
-only, rough = sky blend, layer-0 only, ior reserved/unused, simple sky
-fallback, no temporal accumulation.
+no console errors. Merged to `main` (`0afbfcc`) and synced into `stress-tests`
+(`539395c`); a stress-test follow-up optimization (`39a02a1`: folded
+Smith-Schlick visibility divide, precomputed alpha/a2/k, multiply Fresnel,
+simplified GGX) restored 32x32 stress closeup from 24 fps to 58-72 fps.
+Stress follow-up results: `/stress/?n=32` 94.6-108.7 fps, closeup 58.2-72.5,
+n=8 101.9-112.6; rc3dstress ramp to n=32 done (avg 94.9 fps, worst 14.3 ms,
+GPU 10.16 ms), closeup 53.9-62.2 fps, dim 114.7-118.1 fps; `/web/` 90.4-104.4
+fps (GPU 8.52-10.03 ms); no console errors; 61/61 tests on `stress-tests`.
+Limitations: single mirror bounce, direct+emission hit source only, rough =
+sky blend, layer-0 only, ior reserved/unused, simple sky fallback, no
+temporal accumulation.
 
