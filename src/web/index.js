@@ -146,6 +146,14 @@ async function initWebGPU() {
         shaderLog += `VOL WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}\n`;
         console.error(`VOL WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
     }
+    const reflFogModule = device.createShaderModule({
+        label: "App Reflection Fog Shader Module",
+        code: decoder.decode(new Uint8Array(instance.exports.memory.buffer, instance.exports.reflfog_shader_ptr(), instance.exports.reflfog_shader_len())),
+    });
+    for (const m of (await reflFogModule.getCompilationInfo()).messages) {
+        shaderLog += `REFLFOG WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}\n`;
+        console.error(`REFLFOG WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
+    }
 
     const bindGroupLayout = device.createBindGroupLayout({
         entries: [
@@ -189,11 +197,19 @@ async function initWebGPU() {
             { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-            { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
-            { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 96 } },
         ],
     });
     const reflPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [reflBindGroupLayout] });
+
+    const reflFogBindGroupLayout = device.createBindGroupLayout({
+        entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 96 } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+        ],
+    });
+    const reflFogPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [reflFogBindGroupLayout] });
 
     const compBindGroupLayout = device.createBindGroupLayout({
         entries: [
@@ -252,6 +268,7 @@ async function initWebGPU() {
     const reflPipeline = cp(reflPipelineLayout, reflModule, "reflMain");
     const volGridPipeline = cp(volPipelineLayout, volModule, "volGridMain");
     const volMainPipeline = cp(volPipelineLayout, volModule, "volMain");
+    const reflFogPipeline = cp(reflFogPipelineLayout, reflFogModule, "reflFogMain");
 
     const err = await device.popErrorScope();
     if (err) console.error("WebGPU validation error:", err.message ?? err);
@@ -297,7 +314,7 @@ async function initWebGPU() {
     // Volumetric lighting buffers: compact root-light list + emissive emitters
     // (filled from the program/materials each frame), world-space tinted light
     // transmittance grid, and quarter-res screen scattering/transmittance.
-    const VOL_GRID_X = 32, VOL_GRID_Y = 20, VOL_GRID_Z = 32, VOL_GRID_STRIDE = 9;
+    const VOL_GRID_X = 24, VOL_GRID_Y = 16, VOL_GRID_Z = 24, VOL_GRID_STRIDE = 9;
     const VOL_MAX_LIGHTS = 8, VOL_MAX_EMITTERS = 24;
     const VOL_STRUCT_U8 = 48, VOL_EMIT_U8 = 32;
     const volLightsBuffer = device.createBuffer({ size: VOL_MAX_LIGHTS * VOL_STRUCT_U8, usage: S.STORAGE | S.COPY_DST });
@@ -421,8 +438,15 @@ async function initWebGPU() {
             { binding: 5, resource: { buffer: gbufBuffer } },
             { binding: 6, resource: { buffer: hitCountBuffer } },
             { binding: 7, resource: { buffer: reflBuf } },
-            { binding: 8, resource: { buffer: volGridBuffer } },
-            { binding: 9, resource: { buffer: volParamsBuffer } },
+        ],
+    });
+    const reflFogBindGroup = device.createBindGroup({
+        layout: reflFogBindGroupLayout,
+        entries: [
+            { binding: 0, resource: { buffer: uniformBuffer } },
+            { binding: 1, resource: { buffer: volParamsBuffer } },
+            { binding: 2, resource: { buffer: volGridBuffer } },
+            { binding: 3, resource: { buffer: reflBuf } },
         ],
     });
     const compBindGroup = device.createBindGroup({
@@ -684,11 +708,16 @@ async function initWebGPU() {
 
         if (state.volEnabled) {
             dispatch("volGrid", volGridPipeline, Math.ceil((VOL_GRID_X * VOL_GRID_Y * VOL_GRID_Z) / 64), 1, 1, volBindGroup);
-            dispatch("vol", volMainPipeline, Math.ceil(volW / 8), Math.ceil(volH / 8), 1, volBindGroup);
         }
 
         if (state.reflEnabled) {
             dispatch("refl", reflPipeline, Math.ceil(reflW / 8), Math.ceil(reflH / 8), REFL_LAYERS, reflBindGroup);
+            if (state.volEnabled) {
+                dispatch("reflFog", reflFogPipeline, Math.ceil(reflW / 8), Math.ceil(reflH / 8), REFL_LAYERS, reflFogBindGroup);
+            }
+        }
+        if (state.volEnabled) {
+            dispatch("vol", volMainPipeline, Math.ceil(volW / 8), Math.ceil(volH / 8), 1, volBindGroup);
         }
 
         if (state.rcEnabled) {
@@ -757,12 +786,13 @@ async function initWebGPU() {
             const recs = tsRecs.slice();
             slot.buf.mapAsync(GPUMapMode.READ).then(() => {
                 const t = new BigUint64Array(slot.buf.getMappedRange());
-                const acc = { bake: 0, primary: 0, refl: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, vol: 0, volGrid: 0, volMarch: 0, rcOn: state.rcEnabled, reflOn: state.reflEnabled, volOn: state.volEnabled };
+                const acc = { bake: 0, primary: 0, refl: 0, reflFog: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, vol: 0, volGrid: 0, volMarch: 0, rcOn: state.rcEnabled, reflOn: state.reflEnabled, volOn: state.volEnabled };
                 for (const [name, i0, i1] of recs) {
                     const ms = Number(t[i1] - t[i0]) / 1e6;
                     if (name === "bakeStatic" || name === "bakeDynamic") acc.bake += ms;
                     else if (name === "primary") acc.primary += ms;
                     else if (name === "refl") acc.refl += ms;
+                    else if (name === "reflFog") acc.reflFog += ms;
                     else if (name === "volGrid") { acc.vol += ms; acc.volGrid += ms; }
                     else if (name === "vol") { acc.vol += ms; acc.volMarch += ms; }
                     else if (name === "rcPrep") { acc.rc += ms; acc.prep += ms; }
@@ -774,7 +804,7 @@ async function initWebGPU() {
                     else if (name === "scene") acc.scene += ms;
                     else if (name === "comp") acc.comp += ms;
                 }
-                acc.total = acc.bake + acc.primary + acc.refl + acc.rc + acc.shadow + acc.scene + acc.comp;
+                acc.total = acc.bake + acc.primary + acc.refl + acc.reflFog + acc.rc + acc.shadow + acc.scene + acc.comp + acc.vol;
                 gpuMs = acc;
                 slot.buf.unmap();
                 slot.busy = false;

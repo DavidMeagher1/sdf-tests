@@ -12,6 +12,7 @@ pub const raymarch_shader = @embedFile("web/shader.wgsl");
 pub const rc_shader = @embedFile("web/rc.wgsl");
 pub const comp_shader = @embedFile("web/comp.wgsl");
 pub const refl_shader = @embedFile("web/refl.wgsl");
+pub const reflfog_shader = @embedFile("web/reflfog.wgsl");
 pub const vol_shader = @embedFile("web/vol.wgsl");
 pub var print_buffer: [1024 * 1024]u8 = undefined;
 
@@ -167,6 +168,14 @@ export fn refl_shader_ptr() [*]const u8 {
 
 export fn refl_shader_len() usize {
     return refl_shader.len;
+}
+
+export fn reflfog_shader_ptr() [*]const u8 {
+    return reflfog_shader.ptr;
+}
+
+export fn reflfog_shader_len() usize {
+    return reflfog_shader.len;
 }
 
 export fn vol_shader_ptr() [*]const u8 {

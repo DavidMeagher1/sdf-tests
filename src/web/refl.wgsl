@@ -52,15 +52,6 @@ struct Material {
     emission: vec4f, // rgb, strength
 };
 
-struct VolParams {
-    gridDim: vec4u,
-    gridMin: vec4f,
-    gridSize: vec4f,
-    medium: vec4f,
-    tint: vec4f,
-    misc: vec4f,
-};
-
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<storage, read> program: array<Instr>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
@@ -69,8 +60,6 @@ struct VolParams {
 @group(0) @binding(5) var<storage, read> gbuf: array<vec4f>;
 @group(0) @binding(6) var<storage, read> hitCount: array<u32>;
 @group(0) @binding(7) var<storage, read_write> reflBuf: array<vec4f>;
-@group(0) @binding(8) var<storage, read> volGrid: array<vec4f>;
-@group(0) @binding(9) var<uniform> VP: VolParams;
 
 const BRICK_MAP_STATIC: u32 = 317440u;
 const BRICK_MAP_DYNAMIC: u32 = 350208u;
@@ -471,58 +460,6 @@ fn skyRadiance(dir: vec3f) -> vec3f {
     return vec3f(0.05, 0.07, 0.10) * clamp(0.5 + 0.5 * dir.y, 0.0, 1.0);
 }
 
-fn sampleReflScatter(p: vec3f) -> vec3f {
-    let dim = VP.gridDim.xyz;
-    if (dim.x == 0u || dim.y == 0u || dim.z == 0u) { return vec3f(0.0); }
-    let rel = (p - VP.gridMin.xyz) / max(VP.gridSize.xyz, vec3f(1e-4));
-    if (any(rel < vec3f(0.0)) || any(rel > vec3f(1.0))) { return vec3f(0.0); }
-    let dimf = vec3f(dim);
-    let fp = clamp(rel * dimf - vec3f(0.5), vec3f(0.0), dimf - vec3f(1.0));
-    let i0f = floor(fp);
-    let i0 = vec3u(i0f);
-    let i1 = min(i0 + vec3u(1u), dim - vec3u(1u));
-    let f = clamp(fp - i0f, vec3f(0.0), vec3f(1.0));
-    let iz0 = i0.z * dim.x * dim.y;
-    let iz1 = i1.z * dim.x * dim.y;
-    let iy0 = i0.y * dim.x;
-    let iy1 = i1.y * dim.x;
-    let c000 = volGrid[(iz0 + iy0 + i0.x) * 9u + 8u].rgb;
-    let c100 = volGrid[(iz0 + iy0 + i1.x) * 9u + 8u].rgb;
-    let c010 = volGrid[(iz0 + iy1 + i0.x) * 9u + 8u].rgb;
-    let c110 = volGrid[(iz0 + iy1 + i1.x) * 9u + 8u].rgb;
-    let c001 = volGrid[(iz1 + iy0 + i0.x) * 9u + 8u].rgb;
-    let c101 = volGrid[(iz1 + iy0 + i1.x) * 9u + 8u].rgb;
-    let c011 = volGrid[(iz1 + iy1 + i0.x) * 9u + 8u].rgb;
-    let c111 = volGrid[(iz1 + iy1 + i1.x) * 9u + 8u].rgb;
-    let d00 = mix(c000, c100, f.x);
-    let d10 = mix(c010, c110, f.x);
-    let d01 = mix(c001, c101, f.x);
-    let d11 = mix(c011, c111, f.x);
-    return mix(mix(d00, d10, f.y), mix(d01, d11, f.y), f.z);
-}
-
-// Medium single scattering along a primary reflection ray, using the
-// precomputed world-space scatter source grid (root lights + emissive orbs)
-// and the same homogeneous medium/extinction parameters as the direct view.
-fn reflVolumetric(ro: vec3f, rd: vec3f, t_end: f32) -> vec4f {
-    let density = max(VP.medium.a, 0.0);
-    if (density <= 0.0 || t_end <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
-    let sigmaS = density * max(VP.misc.y, 0.0);
-    let sigmaT = density * max(VP.misc.x, 0.0);
-    let albedo = max(VP.medium.rgb, vec3f(0.0));
-    let steps = 4u;
-    let dt = t_end / f32(steps);
-    var trans = 1.0;
-    var scatter = vec3f(0.0);
-    for (var s = 0u; s < steps; s++) {
-        let t = (f32(s) + 0.5) * dt;
-        let src = sampleReflScatter(ro + rd * t);
-        scatter += trans * albedo * sigmaS * src * dt;
-        trans *= exp(-sigmaT * dt);
-    }
-    return vec4f(max(scatter, vec3f(0.0)), clamp(trans, 0.0, 1.0));
-}
-
 // Karis UE4 mobile environment BRDF: specular scale for F0 and roughness.
 fn envBRDFApprox(f0: vec3f, roughness: f32, nov: f32) -> vec3f {
     let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
@@ -705,13 +642,10 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
             ray_d = child_d;
             throughput = child_tp;
         }
-        if (VP.medium.a > 0.0) {
-            let fog = reflVolumetric(ro, R, min(fogEndT, REFL_MAX_T));
-            radiance = radiance * fog.a + fog.rgb;
-        }
         // Roughness approximation: blend the mirror trace toward sky radiance in
         // the reflection direction (no multi-ray glossy lobe yet).
         radiance = mix(radiance, sky, blur0);
+        reflBuf[outIdx + 1u] = vec4f(pos, fogEndT);
         reflBuf[outIdx] = vec4f(max(fenv0 * radiance, vec3f(0.0)), 1.0);
     }
 }
