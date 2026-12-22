@@ -272,6 +272,19 @@ The contact-edge residual is accepted/documented (see Validation results);
    contact-aware reference/live bias (not by cutting steps, lights, hits or
    resolution) and revisit the diagnostic findings above.
 
+## PRIORITY: shadow gaps still present (not fixed)
+
+User report after `d6d23cc`: "there are still large gaps in shadows were their
+shouldnt be... make a note that is the priority." Shadow gaps are **top
+priority #1**, ahead of RC work. The quarter-res shadow pass + center-first hit
+selection did not eliminate large gaps where shadows should be continuous.
+Investigate quarter-res block/layer coverage, bilateral reject/fallback
+boundaries (fallback only covers pixels where all taps reject; partial rejects
+renormalize and can create holes/gaps), cone-shadow contact/self-shadow bias,
+and translucent layer shadow buffer handling. Do not mark shadow quality done
+until gaps are gone; validate on gallery (e.g. `?refl=0&lights=0.5`),
+mirrors room, stress hall, and shadowlab; keep steps/lights/sources intact.
+
 ## Known issue: quarter-resolution shadow pass (accepted, needs more research)
 
 The shadow pass was lowered from half resolution to quarter resolution
