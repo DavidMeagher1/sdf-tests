@@ -6,4 +6,5 @@ test {
     _ = @import("test.tiles.zig");
     _ = @import("test.bricks.zig");
     _ = @import("test.rc3d.zig");
+    _ = @import("test.reflect.zig");
 }

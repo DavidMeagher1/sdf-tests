@@ -18,9 +18,10 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
 2. `F0 = mix(vec3(0.16 * specular^2), baseColor, metallic)`; view vector V,
    normal N, reflection direction `R = reflect(-V, N)`.
 3. Trace the primary reflection ray from `pos + N * 0.10` along `R`, range
-   24, through the same sparse-brick radiance interval tracer as RC (Sannikov
-   screen-space RC tracer; Brixelizer-style 8^3 bricks; empty-cell jumps,
-   trilinear field + gradient normal, hit epsilon 0.06).
+   24, through the sparse-brick radiance interval tracer (Sannikov screen-space
+   RC tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field,
+   hit epsilon 0.035 with the volume baked at 0.10 m target voxel, see
+   `docs/mirrors.md` and `src/test.reflect.zig`).
    - Hit: direct PBR shading of the hit surface using the same model as
      `shadeDeferred` (`docs/materials.md`): Lambert diffuse on `base * (1 -
      metallic)`, GGX direct specular with Schlick/Fresnel, cone-shadowed and
@@ -36,10 +37,11 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
      solids are not re-hit and nearby geometry cannot be tunnelled; the
      remaining transmittance ends in `skyRadiance(R)`.
    - Second bounce (feature/mirror-improvements): for layer-0, opaque
-     (`alpha >= 0.99`) reflective hits (`metallic > 0.5` or `roughness <=
-     0.15`), one more ray is traced from the hit along its specular reflection
-     and weighted by the same `envBRDFApprox`; secondary hits use direct
-     shading only (no further recursion).
+     (`alpha >= 0.99`) metallic hits (`metallic > 0.5`), one more ray is traced
+     from the hit along its specular reflection and weighted by the same
+     `envBRDFApprox`; secondary hits use direct shading only (no further
+     recursion). Dielectric glossy hits stay single-bounce (their weak second
+     bounce produced contact speckles on the ceramic cube and cost extra).
    - Miss: sky radiance in the reflection direction (same dark gradient family
      as the direct sky).
 4. Roughness approximation: blend the traced radiance toward the sky radiance
@@ -50,8 +52,11 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
 No multi-ray glossy lobe, no prefiltered environment map, no temporal
 accumulation, and no indirect/RC sampling at the hit. This is an alpha-aware
 thin-shell mirror trace (up to 6 translucent surfaces along the ray, at most
-two mirror bounces where the second is only for layer-0 opaque reflective hits
-and uses direct shading only) plus a cheap rough-lobe fallback.
+two mirror bounces where the second is only for layer-0 opaque metallic hits
+and uses direct shading only) plus a cheap rough-lobe fallback. Reflection-hit
+cone shadows start at `p + n * 0.08`. `src/test.reflect.zig` prints CPU
+diagnostics (contact field values, hit/normal error, cone-shadow error, alpha
+compositing) during `zig build test`.
 
 ## Files
 

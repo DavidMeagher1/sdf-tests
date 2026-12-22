@@ -27,91 +27,135 @@ that made objects look unlit:
   and the 0.12 diffuse ambient. Hit radiance is no longer opacity-scaled. Same
   geometry/technique references as `docs/reflections.md` (single ray through
   the sparse-brick tracer, Karis `envBRDFApprox`).
-- **Second bounce**: when the first hit is reflective (`metallic > 0.5` or
-  `roughness <= 0.15`), one more ray is traced from the hit along its specular
-  reflection (same brick tracer, 24-unit range) and weighted by
-  `envBRDFApprox`. Secondary hits use direct shading only (no recursion). This
-  lets a mirror sphere, gold sphere or glass sphere seen in a wall mirror show
-  a lit room reflection instead of a black ball.
+- **Second bounce**: when the first hit is an opaque metal (`alpha >= 0.99`,
+  `metallic > 0.5`, layer 0), one more ray is traced from the hit along its
+  specular reflection (same brick tracer, 24-unit range) and weighted by
+  `envBRDFApprox`; secondary hits use direct shading only (no recursion). This
+  lets a mirror sphere, gold sphere or steel surface seen in a wall mirror show
+  a lit room reflection instead of a black ball. Dielectric glossy surfaces
+  (ceramic cube, glass) are single-bounce only: their weak Fresnel second
+  bounce was traced through the coarse brick field and produced jagged
+  contact/bevel speckles on the ceramic cube in the mirror, and cost extra.
 - Trace result now returns hit position/normal/material; shading happens in
   `reflMain`. RC bounce source in `src/web/rc.wgsl` is unchanged (still
   opacity-scaled diffuse+emission).
-- **Alpha-aware hits (thin-shell)**: reflection rays now composite up to
+- **Alpha-aware hits (thin-shell)**: reflection rays composite up to
   `MAX_HITS` (6) surfaces front-to-back along the primary reflection ray, each
   weighted `trans * alpha` and accumulating `trans *= (1 - alpha)`, with the
   miss/end radiance from `skyRadiance(R)`. This matches the primary
   thin-shell transparency model (`docs/materials.md`). After compositing a
   translucent shell, the next trace passes through that material using the SDF
-  depth and a small epsilon (`t += abs(d) + 0.02`) across its nearest surface,
-  so thick/closed translucent solids (floor, spheres, tori) are counted once
-  rather than repeatedly, the surface behind them (backdrop, wall, floor) shows
-  through, and the skip cannot tunnel through nearby geometry. Second specular
-  bounce is limited to layer 0, opaque hits (`alpha >= 0.99`) to keep cost
-  bounded.
+  depth and a small epsilon (`t += abs(d) + ALPHA_SKIP`, `ALPHA_SKIP = 0.02`)
+  across its nearest surface, so thick/closed translucent solids (floor,
+  spheres, tori) are counted once, the surface behind them shows through, and
+  the pass-through cannot tunnel through nearby geometry. Second specular
+  bounce is limited to layer 0, opaque hits (`alpha >= 0.99`).
+- **Reflection contact accuracy**: the sparse brick volume now bakes at
+  0.10 m target voxel (`src/main.zig` `setupVolume`, was 0.20 m), the
+  reflection tracer hit epsilon is `HIT_EPS_BRICK = 0.035` (was 0.06), and the
+  reflection-hit cone shadow starts at `p + n * 0.08` instead of `0.02`. With
+  0.20 m voxels the brick field smeared ~0.1 m contact gaps (cube-floor 0.10,
+  torus-floor 0.08) and blurred bevel normals/highlights; that drove the
+  mottled/jagged contact artifacts seen on the reflected torus and ceramic cube.
 
-## Torus-floor contact artifact (found and fixed in the test scene)
+## Contact and second-bounce artifacts (diagnosis, no object raising)
 
 The reflected purple torus in `?scene=mirrors` first showed a jagged dark
-purple band across its lower half plus a purple halo on the reflected floor.
-Diagnosis steps:
+purple band across its lower half plus a purple halo on the reflected floor;
+the white ceramic cube showed a similar jagged band and speckles on its lower
+bevel. Raising the torus was only a diagnostic, not the fix:
 
-- Disabling the reflection cone-shadow tint (`tint = 1`) kept a dark occlusion
-  band (so occlusion, not only tint), and forcing opaque reflection hits made
-  the torus body smooth while the soft purple halo on the floor around it
-  stayed (that halo is the tinted cone shadow cast by the translucent torus).
-- Cause: the test-scene torus sat at `y=0.32` with `minor_radius=0.24`, i.e.
-  only 0.08 above the floor, below the brick SDF / cone-shadow resolution.
-  Torus and floor merged in the sparse-brick field near contact, so the
-  reflection ray's cone-traced shadow on the floor behind the torus (and the
-  contact-region hits) came out blocky; `tintFor` colors partial occlusion by
-  the occluder's translucent albedo (material 5, alpha 0.45), turning that
-  noise purple. With opaque reflection hits the mottled floor behind was
-  hidden; once reflection rays became alpha-aware the 45%-translucent torus
-  showed it through.
-- Fix: lifted the test torus to `y=0.62` (bottom 0.38 above the floor, similar
-  clearance to the glass sphere), and changed the shell pass-through from a
-  fixed 0.20 step over the SDF surface to `abs(d) + 0.02` across the nearest
-  surface so it cannot tunnel through the floor or thin panes near contact.
-  The reflected torus is now smooth translucent purple with a soft tinted
-  shadow under it.
+- Disabling the cone-shadow tint kept dark occlusion blocks; forcing opaque
+  reflection hits smoothed the torus body but left the purple halo (the tinted
+  cone shadow cast by the translucent torus).
+- Disabling the second bounce made the reflected ceramic cube smooth: the cube
+  band/speckles came from the dielectric second-bounce ray traced through the
+  coarse brick field near the cube-floor contact. Limiting the second bounce
+  to opaque metals removes that artifact and trims cost.
+- Raising the brick resolution from 0.20 m to 0.10 m (plus the tighter hit
+  epsilon and larger shadow start offset) fixed the torus contact mottle with
+  the torus back at its original `y=0.32` above the floor, and cleaned up cube
+  silhouettes and bevels. Host diagnostics (`src/test.reflect.zig`, below) show
+  both the 0.10 m cube-floor and torus-floor contact midpoints stay at positive
+  SDF (0.039 / 0.040 vs exact 0.050 / 0.040), coarse reflection hits average
+  ~0.063 m positional error / ~3.1 deg normal error, and brick-vs-analytic cone
+  shadow error on lit contact probes is 0.000 at both offsets.
+- The 0.10 m voxel costs noticeable GPU time on the full-screen mirror view:
+  mirrors refl/rc 4.65-5.44 / 7.47-8.72 ms vs 3.2-3.5 / 5.8-6.9 ms at 0.20 m
+  (fps 50.9-57.5 vs 64-68); gallery refl 4.85-5.77 ms vs 4.39-5.18 ms with the
+  old second bounce.
+
+## Host test diagnostics (`src/test.reflect.zig`)
+
+`zig build test` (59/59 on this branch, includes the new file in
+`src/test.nat.zig`) prints `REFLECT ...` lines for a compact floor + ceramic
+cube + translucent torus + point-light scene:
+
+- `REFLECT voxel=... contact: cube(mid exact=.. brick=..) torus(mid ...) hits=...
+  pos_err mean=.. max=.. normal_err_deg mean=.. max=.. mat_bad=.. miss_bad=..`
+  - CPU model of the sparse-brick field (baked from the per-brick leaf lists),
+    coarse reflection trace vs analytic scene SDF trace over 80x60 rays, at
+    0.20 and 0.10 voxels.
+- `REFLECT shadow voxel=.. offset=.. lit_probes=.. vis_brick_vs_analytic:
+  mean_err=.. max_err=.. bad(>0.25)=..`
+  - brick-field cone shadow vs analytic-SDF cone shadow on surface/contact
+    probes, for shadow start offsets 0.02 and 0.08.
+- `REFLECT alpha torus_rays=.. first_layer_torus=.. layers_composited=..
+  comp_err_vs_expected mean=.. max=..`
+  - alpha continuation over rays whose exact first hit is the translucent
+    torus: verifies one shell layer (0.45 torus) followed by floor (0.55) and
+    matches the expected composite weight/radiance.
+
+The CPU test file also carries all primitive/op SDF evaluation and the brick
+trilinear sampler so it can be extended for future reflection work (glossy
+lobes, contact refinement, more lights).
 
 ## Measured (720x480, scale 1, one visible tab)
 
-After the alpha-aware change (small-step shell pass-through, torus lift,
-layer-0-only second bounce):
+Final state (0.10 m voxels, `HIT_EPS_BRICK = 0.035`, shadow start 0.08,
+second bounce opaque metals only, alpha-aware thin-shell rays):
 
 - Default gallery `/web/` (`?lights=0.15`, RC on, reflections on), 5 samples
-  800 ms apart: 67.0-84.0 fps, total GPU 11.6-13.6 ms, refl 4.39-5.18 ms,
-  rc 1.38-1.84 ms. Before alpha-aware (hit PBR + 2nd bounce only):
+  800 ms apart: 66.6-76.0 fps, total GPU 12.91-15.40 ms, refl 4.85-5.77 ms,
+  rc 1.70-2.23 ms. Before alpha-aware (hit PBR + 2nd bounce only):
   81.5-95.1 fps, total GPU 9.83-11.60 ms, refl 2.23-2.75 ms. The translucent
   floor and many translucent shells in the gallery add roughly 2 ms to `refl`.
 - Mirrors test scene at the console-captured camera
   `pos=(0, 2.69983, -3.52107)`, `target=(0, 2.66115, -4.52032)` (whole view
-  is the mirror surface), 5 samples: 59.9-69.0 fps, total GPU 13.8-16.2 ms,
-  refl 3.28-3.80 ms, rc 5.83-6.95 ms (drifts under GPU load). Before
-  alpha-aware: 71-74 fps, refl 1.90-2.42 ms. Reflected translucent objects
-  (orange sphere, glass sphere, window panes, torus) now blend with what is
-  behind them instead of reading as solid.
-- A naive version without the interior pass-through (and second bounce for
-  every layer) rendered translucent shells nearly opaque from repeated
+  is the mirror surface), 4 samples: 50.9-57.5 fps, total GPU 17.24-20.19 ms,
+  refl 4.65-5.44 ms, rc 7.47-8.72 ms. Before alpha-aware: 71-74 fps, refl
+  1.90-2.42 ms. With 0.20 m voxels and the old second bounce (torus lifted
+  only as a diagnostic) the mirrors scene ran 64-68 fps, refl 3.2-3.5 ms,
+  rc 5.8-6.9 ms; the 0.10 m volume adds roughly 1.5 ms to `refl` and
+  1.5-2 ms to RC on this full-screen-mirror view.
+  Reflected translucent objects (orange sphere, glass sphere, window panes,
+  torus) blend with what is behind them; the ceramic cube and gold/mirror
+  spheres are smooth and lit with the torus back at `y=0.32`.
+- A naive alpha version without the interior pass-through (and second bounce
+  for every layer) rendered translucent shells nearly opaque from repeated
   interior hits and cost more: gallery refl 4.85-6.42 ms (61.3-75.6 fps).
-- Host tests: `zig build test` passed (56/56, cached).
+- Host tests: `zig build test` passes (59/59 including the three new
+  `test.reflect.zig` tests).
 - Browser console: no errors; `shaderLog` empty.
 
 ## Limitations
 
-- At most two mirror bounces; the second hit has no further reflection and no
-  RC indirect. Alpha continuation chains up to 6 surfaces deep.
+- At most two mirror bounces, and the second only for layer-0 opaque metals;
+  the second hit has no further reflection and no RC indirect. Alpha
+  continuation chains up to 6 surfaces deep.
+- Brick resolution is still 0.10 m (limited by `BRICK_MAP_CELLS` / `MAX_DIM`):
+  sub-0.1 m contacts (like the 0.08 m torus-floor gap) are close to the
+  resolve limit; moving contacts or smaller objects need either finer bricks
+  or analytic per-hit refinement (a brick-cell leaf SDF refinement prototype
+  fixed contact exactly but cost 8+ ms in `refl` due to register pressure).
 - Thin-shell continuation passes through all hits of the just-composited
   material along the continuation ray (so collinear same-material shells, e.g.
   two panes of the same glass material directly behind each other, are passed
   through as one). Alpha blend is front-to-back weight only; no
   refraction/tint of the transmitted ray.
 - Reflection-hit direct lighting uses the brick cone shadow trace (24 steps)
-  with thin-shell shadow tint; geometry resting closer to another surface than
-  the brick SDF resolution (like the 0.08 torus-floor gap) produces blocky
-  occlusion and mottled tint in reflected shadows. Keep such objects separated
-  or raise brick resolution.
+  with thin-shell shadow tint; contact-region shadow tint is still soft/coarse
+  compared with the primary screen-space shadow map.
 - Secondary specular uses `shadeHitRadiance` with cone shadows (no shadow map)
   and the same GGX model as primary; very low roughness highlights can still
   alias/firefly like the primary pass.

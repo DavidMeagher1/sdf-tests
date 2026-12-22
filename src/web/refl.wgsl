@@ -66,7 +66,7 @@ const BRICK_MAP_DYNAMIC: u32 = 350208u;
 const BRICK_STRIDE: u32 = 1458u;
 const K_HEADER: u32 = 11u;
 
-const HIT_EPS_BRICK: f32 = 0.06;
+const HIT_EPS_BRICK: f32 = 0.035;
 const MIN_STEP_BRICK: f32 = 0.035;
 const REFL_OFFSET: f32 = 0.10;
 const REFL_MAX_T: f32 = 24.0;
@@ -310,7 +310,7 @@ fn shadeHitRadiance(p: vec3f, n: vec3f, mat: u32, V: vec3f) -> vec3f {
         let weight = ins.params0.x * att * ndl;
         if (weight < MIN_LIGHT_WEIGHT) { continue; }
         let sharpness = coneSharpness(ins.kind, dist, ins.params0.w);
-        let ro = p + n * 0.02;
+        let ro = p + n * 0.08;
         let tint = bounceConeTint(ro, l, max_t, sharpness);
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
@@ -500,7 +500,7 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
         let hspec = clamp(hm.params.z, 0.0, 1.0);
         let hbase = max(hm.albedo.rgb, vec3f(0.0));
         let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
-        if (layer == 0u && hop >= 0.99 && (hmetal > 0.5 || hrough <= 0.15)) {
+        if (layer == 0u && hop >= 0.99 && hmetal > 0.5) {
             let R2 = reflect(R, hit.n);
             let ro2 = hit.p + hit.n * REFL_OFFSET;
             let hit2 = traceIntervalBricks(ro2, R2, 0.0, REFL_MAX_T, 0xffffffffu);
