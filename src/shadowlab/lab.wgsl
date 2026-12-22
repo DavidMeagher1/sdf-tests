@@ -1,0 +1,898 @@
+// Shadow lab shader.
+//
+// Technique references:
+// - UE distance-field cone shadows: half-res cone trace + depth/normal-aware
+//   upsample + full-res silhouette fallback (the current app baseline).
+// - IQ improved soft shadows (https://iquilezles.org/articles/rmshadows/):
+//   closest-point penumbra triangulation from consecutive distance samples
+//   (y = h^2 / (2 ph), d = sqrt(h^2 - y^2), res = k d / (t - y)).
+// - Beer-Lambert style multi-occluder tint: each reduction of visibility is
+//   absorbed by that sample's material and accumulated multiplicatively
+//   instead of keeping only the single closest occluder's material.
+// - Per-light source size: directional half-angle / point-light radius give
+//   the penumbra sharpness instead of one global softness constant.
+//
+// LAB_FLAGS bits: 1 = IQ penumbra, 2 = multi-occluder tint, 4 = per-light source.
+// The JS pipeline replaces the line below with the chosen flags.
+const LAB_FLAGS: u32 = 0u; // @FLAGS@
+
+const PI: f32 = 3.14159265;
+
+struct Camera {
+    res: vec2f,
+    time: f32,
+    fov: f32,
+    pos: vec4f,
+    tar: vec4f,
+    vol_min: vec4f,
+    vol_size: vec4f,
+    vol_dim: vec4u,
+    shadow_dim: vec4u,
+    brick_dim: vec4u,
+    brick_extra: vec4u,
+};
+
+struct RefGlobals {
+    base: u32,
+    spp: u32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<storage, read> program: array<Instr>;
+@group(0) @binding(2) var<storage, read> materials: array<Material>;
+@group(0) @binding(3) var<storage, read> volume: array<u32>;
+@group(0) @binding(4) var<storage, read> tile_lists: array<u32>;
+@group(0) @binding(5) var<storage, read> gbuf: array<vec4f>;
+@group(0) @binding(6) var<storage, read> hitCount: array<u32>;
+@group(0) @binding(7) var<storage, read> halfHit: array<vec4f>;
+// Bindings 0..7 plus one combined storage buffer (binding 8) keep the lab at
+// the WebGPU default limit of 8 storage buffers per stage. The combined buffer
+// holds shadowBuf [0, liveOff), liveBuf [liveOff, refOff), refAcc [refOff, ...).
+@group(0) @binding(8) var<storage, read_write> labBuf: array<vec4f>;
+@group(0) @binding(9) var<uniform> lightInfo: array<vec4f, 8>;
+@group(0) @binding(10) var<uniform> refGlobals: RefGlobals;
+
+const EMPTY: f32 = 1e9;
+const MAX_HITS: u32 = 6u;
+const SHADOW_STEPS_FIRST: u32 = 24u;
+const SHADOW_STEPS_LATER: u32 = 12u;
+const SHADOW_SOFTNESS: f32 = 4.0;
+const MIN_LIGHT_WEIGHT: f32 = 0.01;
+const LINEAR_MAX_LEAVES: u32 = 100u;
+const HEADER: u32 = 0u;
+const K_HEADER: u32 = 11u;
+const K_LEAF: u32 = 13u;
+const K_INTERNAL: u32 = 12u;
+
+const BRICK_MAP_STATIC: u32 = 317440u;
+const BRICK_MAP_DYNAMIC: u32 = 350208u;
+const BRICK_LIST_STATIC: u32 = 382976u;
+const BRICK_LIST_DYNAMIC: u32 = 391168u;
+const BRICK_DYN_START: u32 = 399360u;
+const BRICK_DYN_COUNT: u32 = 407552u;
+const BRICK_CAND_POOL: u32 = 415744u;
+const BRICK_STRIDE: u32 = 1458u;
+const BRICK_SAMPLES: u32 = 729u;
+
+fn liveOffset() -> u32 {
+    return camera.shadow_dim.x * camera.shadow_dim.y * MAX_HITS * max(camera.shadow_dim.z, 1u);
+}
+
+fn refOffset() -> u32 {
+    return liveOffset() + u32(camera.res.x) * u32(camera.res.y);
+}
+
+struct VertexOut {
+    @builtin(position) pos: vec4f,
+}
+
+@vertex
+fn vertexMain(@builtin(vertex_index) i: u32) -> VertexOut {
+    var corners = array<vec2f, 3>(
+        vec2f(-1.0, -1.0),
+        vec2f( 3.0, -1.0),
+        vec2f(-1.0,  3.0),
+    );
+    var out: VertexOut;
+    out.pos = vec4f(corners[i], 0.0, 1.0);
+    return out;
+}
+
+struct Instr {
+    centroid: vec4f,
+    rotation: vec4f,
+    params0: vec4f,
+    params1: vec4f,
+    kind: u32,
+    material: u32,
+    _pad: vec2u,
+};
+
+struct Material {
+    albedo: vec4f,
+};
+
+// --- Analytic scene evaluation (reference only; independent of brick field) ---
+
+fn sdEllipsoid(q: vec3f, r: vec3f) -> f32 {
+    let k0 = length(q / r);
+    let k1 = length(q / (r * r));
+    return k0 * (k0 - 1.0) / k1;
+}
+
+fn sdOrthotope(q: vec3f, half: vec3f, round: f32) -> f32 {
+    let d = abs(q) - half;
+    return length(max(d, vec3f(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0) - round;
+}
+
+fn sdOrthoplex(q: vec3f, r: f32) -> f32 {
+    let s = abs(q);
+    return (s.x + s.y + s.z - r) * 0.57735027;
+}
+
+fn sdSimplex(q: vec3f, r: f32) -> f32 {
+    let s = 0.57735027;
+    return max(
+        max(( q.x + q.y + q.z) * s + r, ( q.x - q.y - q.z) * s + r),
+        max((-q.x + q.y - q.z) * s + r, (-q.x - q.y + q.z) * s + r),
+    );
+}
+
+fn sdCappedCone(q: vec3f, h: f32, r1: f32, r2: f32) -> f32 {
+    let w  = vec2f(length(q.xz), q.y);
+    let k1 = vec2f(r2, h);
+    let k2 = vec2f(r2 - r1, 2.0 * h);
+    let ca = vec2f(w.x - min(w.x, select(r2, r1, w.y < 0.0)), abs(w.y) - h);
+    let cb = w - k1 + k2 * clamp(dot(k1 - w, k2) / dot(k2, k2), 0.0, 1.0);
+    let s  = select(1.0, -1.0, cb.x < 0.0 && ca.y < 0.0);
+    return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
+}
+
+fn sdCylinder(q: vec3f, half_axis: vec3f, ra: f32, rb: f32, round: f32) -> f32 {
+    let h = length(half_axis);
+    let axis = half_axis / h;
+    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(axis.y) > 0.99);
+    let bx = normalize(cross(axis, helper));
+    let by = cross(axis, bx);
+    let local = vec3f(dot(q, bx), dot(q, axis), dot(q, by));
+    return sdCappedCone(local, h, ra, rb) - round;
+}
+
+fn sdToroid(q: vec3f, major: f32, minor: f32) -> f32 {
+    let w = vec2f(length(q.xz) - major, q.y);
+    return length(w) - minor;
+}
+
+fn evalPrimitive(p: vec3f, ins: Instr) -> f32 {
+    let q = p - ins.centroid.xyz;
+    switch ins.kind {
+        case 0u: { return sdEllipsoid(q, ins.params0.xyz); }
+        case 1u: { return sdOrthotope(q, ins.params0.xyz, ins.params0.w); }
+        case 2u: { return sdOrthoplex(q, ins.params0.x); }
+        case 3u: { return sdSimplex(q, ins.params0.x); }
+        case 4u: { return sdCylinder(q, ins.params0.xyz, ins.params0.w, ins.params1.x, ins.params1.y); }
+        case 5u: { return sdToroid(q, ins.params0.x, ins.params0.y); }
+        default: { return EMPTY; }
+    }
+}
+
+struct Item {
+    d: f32,
+    mat: u32,
+}
+
+fn applyOp(k: u32, a: Item, b: Item) -> Item {
+    switch k {
+        case 6u: { if (a.d <= b.d) { return a; } return b; }
+        case 7u: { if (a.d >= b.d) { return a; } return b; }
+        case 8u: {
+            let cut = Item(-b.d, b.mat);
+            if (a.d >= cut.d) { return a; }
+            return cut;
+        }
+        default: { return a; }
+    }
+}
+
+fn evalRange(p: vec3f, start: u32, count: u32) -> Item {
+    var stack: array<Item, 16>;
+    var sp: u32 = 0u;
+    let end = min(start + count, arrayLength(&program));
+    for (var i = start; i < end; i++) {
+        let ins = program[i];
+        if (ins.kind < 6u) {
+            if (sp >= 16u) { return Item(EMPTY, 0u); }
+            stack[sp] = Item(evalPrimitive(p, ins), ins.material);
+            sp += 1u;
+        } else {
+            if (sp < 2u) { return Item(EMPTY, 0u); }
+            let b = stack[sp - 1u];
+            let a = stack[sp - 2u];
+            sp -= 1u;
+            stack[sp - 1u] = applyOp(ins.kind, a, b);
+        }
+    }
+    if (sp == 0u) { return Item(EMPTY, 0u); }
+    return stack[0];
+}
+
+fn boxDistSq(p: vec3f, mn: vec3f, mx: vec3f) -> f32 {
+    let q = max(max(mn - p, p - mx), vec3f(0.0));
+    return dot(q, q);
+}
+
+fn mapLinear(p: vec3f, node_count: u32, light_start: u32) -> Item {
+    let count = arrayLength(&program);
+    var stack: array<Item, 104>;
+    var sp: u32 = 0u;
+    let end = min(light_start, count);
+    for (var i = 1u + node_count; i < end; i++) {
+        let ins = program[i];
+        if (ins.kind < 6u) {
+            if (sp >= 104u) { return Item(EMPTY, 0u); }
+            stack[sp] = Item(evalPrimitive(p, ins), ins.material);
+            sp += 1u;
+        } else {
+            if (sp < 2u) { return Item(EMPTY, 0u); }
+            let b = stack[sp - 1u];
+            let a = stack[sp - 2u];
+            sp -= 1u;
+            stack[sp - 1u] = applyOp(ins.kind, a, b);
+        }
+    }
+    var best = Item(EMPTY, 0u);
+    for (var j = 0u; j < sp; j++) {
+        if (stack[j].d < best.d) { best = stack[j]; }
+    }
+    return best;
+}
+
+fn evalScene(p: vec3f) -> Item {
+    let count = arrayLength(&program);
+    if (count == 0u) { return Item(EMPTY, 0u); }
+    let hdr = program[HEADER];
+    if (hdr.kind != K_HEADER || hdr._pad.x == 0u) { return Item(EMPTY, 0u); }
+    if ((hdr._pad.x + 1u) / 2u <= LINEAR_MAX_LEAVES) {
+        return mapLinear(p, hdr._pad.x, hdr._pad.y);
+    }
+
+    var best = Item(EMPTY, 0u);
+    var stack: array<u32, 16>;
+    var sp: u32 = 1u;
+    stack[0] = hdr.material;
+    while (sp > 0u) {
+        sp -= 1u;
+        let ni = stack[sp];
+        if (1u + ni >= count) { continue; }
+        let node = program[1u + ni];
+        if (best.d > 0.0 && boxDistSq(p, node.centroid.xyz, node.params0.xyz) >= best.d * best.d) { continue; }
+        if (node.kind == K_LEAF) {
+            let item = evalRange(p, node.material, node._pad.x);
+            if (item.d < best.d) { best = item; }
+        } else if (node.kind == K_INTERNAL) {
+            let l = node.material;
+            let r = node._pad.x;
+            let ln = program[1u + l];
+            let rn = program[1u + r];
+            let dl = boxDistSq(p, ln.centroid.xyz, ln.params0.xyz);
+            let dr = boxDistSq(p, rn.centroid.xyz, rn.params0.xyz);
+            if (sp + 2u > 16u) { continue; }
+            let bd = best.d * best.d;
+            if (dl <= dr) {
+                if (best.d <= 0.0 || dr < bd) { stack[sp] = r; sp += 1u; }
+                if (best.d <= 0.0 || dl < bd) { stack[sp] = l; sp += 1u; }
+            } else {
+                if (best.d <= 0.0 || dl < bd) { stack[sp] = l; sp += 1u; }
+                if (best.d <= 0.0 || dr < bd) { stack[sp] = r; sp += 1u; }
+            }
+        }
+    }
+    return best;
+}
+
+// --- Sparse brick field sampling (Brixelizer-style) ---
+
+fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
+    let base = slot * BRICK_STRIDE;
+    let z0 = l0.z * 81u;
+    let z1 = l1.z * 81u;
+    let y0 = l0.y * 9u;
+    let y1 = l1.y * 9u;
+    let x0 = l0.x;
+    let x1 = l1.x;
+    let c000 = bitcast<f32>(volume[base + ((z0 + y0 + x0) * 2u)]);
+    let c100 = bitcast<f32>(volume[base + ((z0 + y0 + x1) * 2u)]);
+    let c010 = bitcast<f32>(volume[base + ((z0 + y1 + x0) * 2u)]);
+    let c110 = bitcast<f32>(volume[base + ((z0 + y1 + x1) * 2u)]);
+    let c001 = bitcast<f32>(volume[base + ((z1 + y0 + x0) * 2u)]);
+    let c101 = bitcast<f32>(volume[base + ((z1 + y0 + x1) * 2u)]);
+    let c011 = bitcast<f32>(volume[base + ((z1 + y1 + x0) * 2u)]);
+    let c111 = bitcast<f32>(volume[base + ((z1 + y1 + x1) * 2u)]);
+    let d00 = mix(c000, c100, f.x);
+    let d10 = mix(c010, c110, f.x);
+    let d01 = mix(c001, c101, f.x);
+    let d11 = mix(c011, c111, f.x);
+    return mix(mix(d00, d10, f.y), mix(d01, d11, f.y), f.z);
+}
+
+fn sampleBrickMat(slot: u32, fp: vec3f, cell3: vec3u) -> u32 {
+    let baseF = vec3f(cell3 << vec3u(3u));
+    let li = vec3u(clamp(round(fp - baseF), vec3f(0.0), vec3f(8.0)));
+    let local = (li.z * 9u + li.y) * 9u + li.x;
+    return volume[slot * BRICK_STRIDE + local * 2u + 1u];
+}
+
+// --- Shadow variants ---
+
+fn tintFor(occ: f32, mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let a = m.albedo.a;
+    var tint = vec3f(0.0);
+    if (a < 0.99) {
+        tint = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+    }
+    return mix(vec3f(1.0), tint, occ);
+}
+
+// Beer-Lambert absorption for an incremental visibility reduction: each
+// channel is attenuated by T_mat^delta, so a full opaque reduction gives 0
+// and two different occluders multiply their transmittances. (Linearly mixing
+// 1 -> T per step would under-occlude because the deltas multiply, not add.)
+fn beerAbsorb(delta: f32, mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let a = m.albedo.a;
+    var T = vec3f(0.0);
+    if (a < 0.99) {
+        T = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+    }
+    return pow(max(T, vec3f(0.0)), vec3f(max(delta, 0.0)));
+}
+
+fn softnessFor(kind: u32, dist: f32, slot: u32) -> f32 {
+    if ((LAB_FLAGS & 4u) == 0u) { return SHADOW_SOFTNESS; }
+    let aux = lightInfo[min(slot, 7u)].x;
+    var k = SHADOW_SOFTNESS;
+    if (kind == 10u) {
+        let ang = clamp(aux, 0.002, 1.2);
+        k = 1.0 / tan(ang);
+    } else {
+        k = dist / max(aux, 0.002);
+    }
+    return clamp(k, 0.25, 128.0);
+}
+
+// Returns the shadow tint (RGB multiplier on the light). Baseline path is the
+// exact app cone trace; LAB_FLAGS switches the penumbra formula, the tint
+// accumulation, and the softness source.
+fn coneShadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, k: f32) -> vec3f {
+    let dim = camera.vol_dim.xyz;
+    let bd = camera.brick_dim.xyz;
+    if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
+        return vec3f(1.0);
+    }
+    let mn = camera.vol_min.xyz;
+    let sz = camera.vol_size.xyz;
+    let mx = mn + sz;
+    let dimf = vec3f(dim);
+    let vox = sz / dimf;
+    let invVox = dimf / sz;
+    let lpos = l > vec3f(0.0);
+    let lmask = abs(l) >= vec3f(1e-6);
+
+    let inv = select(1.0 / l, vec3f(1e30), abs(l) < vec3f(1e-6));
+    let ta = (mn - ro) * inv;
+    let tb = (mx - ro) * inv;
+    let t_enter = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
+    let t_exit = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    let t_start = max(t_enter, 0.03);
+    let t_end = min(t_exit, max_t);
+    if (t_end <= t_start) { return vec3f(1.0); }
+
+    let invL = select(1.0 / l, vec3f(0.0), abs(l) < vec3f(1e-6));
+    let useIq = (LAB_FLAGS & 1u) != 0u;
+    let useBeer = (LAB_FLAGS & 2u) != 0u;
+    var t = t_start;
+    var vis = 1.0;
+    var best_mat = 0u;
+    var tacc = vec3f(1.0);
+    var ph = 1e20;
+
+    for (var i = 0u; i < steps; i++) {
+        if (t > t_end) { break; }
+        var got = false;
+        var d = EMPTY;
+        var slot = 0xffffffffu;
+        var fp = vec3f(0.0);
+        var cell3 = vec3u(0u);
+        var p = ro + l * t;
+        for (var skip = 0u; skip < 128u; skip++) {
+            if (t > t_end) { break; }
+            p = ro + l * t;
+            fp = (p - mn) * invVox - vec3f(0.5);
+            let i0f = clamp(floor(fp), vec3f(0.0), dimf - vec3f(1.0));
+            let i0 = vec3u(i0f);
+            let f = clamp(fp - i0f, vec3f(0.0), vec3f(1.0));
+            cell3 = i0 >> vec3u(3u);
+            let cellIdx = (cell3.z * bd.y + cell3.y) * bd.x + cell3.x;
+            let base3 = cell3 << vec3u(3u);
+            let l0 = i0 - base3;
+            let l1 = min(l0 + vec3u(1u), vec3u(8u));
+            let slotS = tile_lists[BRICK_MAP_STATIC + cellIdx];
+            let slotD = tile_lists[BRICK_MAP_DYNAMIC + cellIdx];
+            slot = select(slotS, slotD, slotD != 0xffffffffu);
+            if (slot == 0xffffffffu) {
+                let basef = vec3f(base3);
+                let cmin = mn + (basef + vec3f(0.5)) * vox;
+                let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+                let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+                let texit = min(tfar.x, min(tfar.y, tfar.z));
+                t += max(texit, 0.0) + 0.002;
+                continue;
+            }
+            d = sampleBrickField(slot, l0, l1, f);
+            got = true;
+            // IQ's penumbra triangulation needs a previous sample close to this
+            // one along the ray; an empty-cell jump breaks that spacing.
+            if (skip > 0u) { ph = 1e20; }
+            break;
+        }
+        if (!got) { break; }
+
+        let dc = max(d, 0.0);
+        var ratio = 1.0;
+        if (useIq) {
+            let y = dc * dc / (2.0 * max(ph, 1e-6));
+            let perp = sqrt(max(dc * dc - y * y, 0.0));
+            ratio = k * perp / max(t - y, 1e-4);
+        } else {
+            ratio = k * dc / max(t, 1e-4);
+        }
+        if (ratio < vis) {
+            let mat = sampleBrickMat(slot, fp, cell3);
+            if (useBeer) {
+                tacc *= beerAbsorb(vis - ratio, mat);
+            }
+            vis = ratio;
+            best_mat = mat;
+        }
+        if (vis <= 0.0) { break; }
+        ph = dc;
+
+        let basef = vec3f(cell3 << vec3u(3u));
+        let cmin = mn + (basef + vec3f(0.5)) * vox;
+        let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+        let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+        let texit = min(tfar.x, min(tfar.y, tfar.z));
+        let step = max(d, 0.02 + 0.05 * t);
+        let cap = max(texit, 0.002) + 0.002;
+        let adv = min(step, cap);
+        // IQ's previous sample is only meaningful when the step was the
+        // sphere-trace step d. A brick-exit cap or min step breaks that link.
+        if (cap <= step || step > d * 1.25 + 0.002) { ph = 1e20; }
+        t += adv;
+    }
+
+    if (useBeer) {
+        return tacc;
+    }
+    let occ = clamp(1.0 - clamp(vis, 0.0, 1.0), 0.0, 1.0);
+    if (occ <= 0.001) { return vec3f(1.0); }
+    return tintFor(occ, best_mat);
+}
+
+// Half-res shadow work: one thread per (half pixel, hit layer), looping all
+// contributing lights inside the thread (same layout as the app pass).
+@compute @workgroup_size(8, 8, 1)
+fn shadowFlatMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wg: vec3u) {
+    let halfW = camera.shadow_dim.x;
+    let halfH = camera.shadow_dim.y;
+    let lightCount = camera.shadow_dim.z;
+    if (gid.x >= halfW || gid.y >= halfH || lightCount == 0u) { return; }
+    let layer = wg.z;
+    if (layer >= MAX_HITS) { return; }
+    let count = arrayLength(&program);
+    if (count == 0u) { return; }
+    let hdr = program[HEADER];
+    if (hdr.kind != K_HEADER) { return; }
+    let lightStart = hdr._pad.y;
+    if (lightStart > count) { return; }
+
+    let hp = gid.y * halfW + gid.x;
+    let hitIdx = hp * MAX_HITS + layer;
+    let rec = halfHit[hitIdx];
+    if (rec.x >= 1e8) { return; }
+    let res = vec2u(camera.res);
+    let hitVecBase = res.x * res.y * MAX_HITS * 2u;
+    let pos = gbuf[hitVecBase + hitIdx].xyz;
+    let nf = rec.yzw;
+    let pShadow = pos + nf * 0.01;
+    let steps = select(SHADOW_STEPS_LATER, SHADOW_STEPS_FIRST, layer == 0u);
+    let sbase = hitIdx * lightCount;
+    for (var li = lightStart; li < count; li++) {
+        let ins = program[li];
+        let slot = li - lightStart;
+        var tint = vec3f(1.0);
+        var l = vec3f(0.0);
+        var att = 1.0;
+        var max_t = 30.0;
+        var dist = 1.0;
+        var valid = true;
+        if (ins.kind == 10u) {
+            let d = ins.params1.xyz;
+            let dl = length(d);
+            if (dl < 1e-4) {
+                valid = false;
+            } else {
+                l = d / dl;
+            }
+        } else if (ins.kind == 9u) {
+            let to = ins.centroid.xyz - pShadow;
+            dist = length(to);
+            l = to / max(dist, 1e-4);
+            let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
+            att = w * w / max(dist * dist, 0.01);
+            max_t = min(dist, ins.params0.z);
+        } else {
+            valid = false;
+        }
+        if (valid) {
+            let ndl = max(dot(nf, l), 0.0);
+            if (ndl > 0.0) {
+                let weight = ins.params0.x * att * ndl;
+                if (weight >= MIN_LIGHT_WEIGHT) {
+                    let k = softnessFor(ins.kind, dist, slot);
+                    tint = coneShadowTint(pShadow, l, max_t, steps, k);
+                }
+            }
+        }
+        labBuf[sbase + slot] = vec4f(tint, 1.0);
+    }
+}
+
+// --- Half-res upsample + final shading (same structure as the app) ---
+
+struct HalfTap {
+    i0: u32,
+    i1: u32,
+    i2: u32,
+    i3: u32,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    w3: f32,
+    wsum: f32,
+    ok: bool,
+}
+
+fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
+    var out = HalfTap(0u, 0u, 0u, 0u, 0.0, 0.0, 0.0, 0.0, 0.0, false);
+    let halfW = camera.shadow_dim.x;
+    let halfH = camera.shadow_dim.y;
+    let lightCount = camera.shadow_dim.z;
+    if (halfW == 0u || halfH == 0u || lightCount == 0u) { return out; }
+    let depth = length(pos - camera.pos.xyz);
+    let hcoord = (vec2f(pixel) + vec2f(0.5)) * 0.5;
+    let f = hcoord - vec2f(0.5);
+    let i0 = vec2i(floor(f));
+    let fr = f - vec2f(i0);
+    let maxI = vec2i(i32(halfW) - 1, i32(halfH) - 1);
+    var idxs: array<u32, 4>;
+    var ws: array<f32, 4>;
+    var k = 0u;
+    var wsum = 0.0;
+    for (var j = 0u; j < 2u; j++) {
+        for (var i = 0u; i < 2u; i++) {
+            let bx = clamp(i0.x + i32(i), 0, maxI.x);
+            let by = clamp(i0.y + i32(j), 0, maxI.y);
+            let wx = select(1.0 - fr.x, fr.x, i == 1u);
+            let wy = select(1.0 - fr.y, fr.y, j == 1u);
+            let bw = wx * wy;
+            var w = 0.0;
+            var hidx = 0u;
+            if (bw > 0.0) {
+                let hp = u32(by) * halfW + u32(bx);
+                hidx = hp * MAX_HITS + layer;
+                let rec = halfHit[hidx];
+                if (rec.x < 1e8) {
+                    let dt = abs(depth - rec.x);
+                    let tol = 0.015 + 0.012 * depth;
+                    let dw = 1.0 - smoothstep(tol, tol * 2.0, dt);
+                    let nw = smoothstep(0.5, 0.9, dot(n, rec.yzw));
+                    w = bw * dw * nw;
+                }
+            }
+            idxs[k] = hidx;
+            ws[k] = w;
+            wsum += w;
+            k += 1u;
+        }
+    }
+    out.i0 = idxs[0];
+    out.i1 = idxs[1];
+    out.i2 = idxs[2];
+    out.i3 = idxs[3];
+    out.w0 = ws[0];
+    out.w1 = ws[1];
+    out.w2 = ws[2];
+    out.w3 = ws[3];
+    out.wsum = wsum;
+    out.ok = wsum > 1e-4;
+    return out;
+}
+
+fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albedo: vec3f, shadow_steps: u32) -> vec3f {
+    var lit = vec3f(0.12);
+    let matCount = arrayLength(&materials);
+    let count = arrayLength(&program);
+    if (count == 0u) { return albedo * lit; }
+    let hdr = program[HEADER];
+    if (hdr.kind != K_HEADER) { return albedo * lit; }
+    let lightStart = hdr._pad.y;
+    if (lightStart > count) { return albedo * lit; }
+    let lightCount = camera.shadow_dim.z;
+    let tap = computeHalfTap(pos, n, layer, pixel);
+
+    for (var i = lightStart; i < count; i++) {
+        let ins = program[i];
+        if (ins.kind < 9u) { continue; }
+        let slot = i - lightStart;
+        var l: vec3f;
+        var att = 1.0;
+        var max_t = 30.0;
+        var dist = 1.0;
+        if (ins.kind == 10u) {
+            let d = ins.params1.xyz;
+            let dl = length(d);
+            if (dl < 1e-4) { continue; }
+            l = d / dl;
+        } else {
+            let to = ins.centroid.xyz - ro;
+            dist = length(to);
+            l = to / max(dist, 1e-4);
+            let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
+            att = w * w / max(dist * dist, 0.01);
+            max_t = min(dist, ins.params0.z);
+        }
+        let ndl = max(dot(n, l), 0.0);
+        if (ndl <= 0.0) { continue; }
+        let weight = ins.params0.x * att * ndl;
+        if (weight < MIN_LIGHT_WEIGHT) { continue; }
+
+        var tint = vec3f(1.0);
+        if (tap.ok && slot < lightCount) {
+            var acc = labBuf[tap.i0 * lightCount + slot].xyz * tap.w0;
+            acc += labBuf[tap.i1 * lightCount + slot].xyz * tap.w1;
+            acc += labBuf[tap.i2 * lightCount + slot].xyz * tap.w2;
+            acc += labBuf[tap.i3 * lightCount + slot].xyz * tap.w3;
+            tint = acc / tap.wsum;
+        } else {
+            let k = softnessFor(ins.kind, dist, slot);
+            tint = coneShadowTint(ro, l, max_t, shadow_steps, k);
+        }
+        let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
+        lit += color * weight * tint;
+    }
+    return albedo * lit;
+}
+
+fn skyFor(pixel: vec2u) -> vec3f {
+    let frag = vec2f(pixel) + vec2f(0.5);
+    let uv = (frag / camera.res) * 2.0 - vec2f(1.0);
+    let screen = vec2f(uv.x * (camera.res.x / camera.res.y), -uv.y);
+    return vec3f(0.05, 0.07, 0.10) * (0.5 + 0.5 * screen.y);
+}
+
+// Writes the full final color to the offscreen scene texture and the layer-0
+// direct color to liveBuf (used by the reference comparison).
+@fragment
+fn lightMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+    let res = vec2u(camera.res);
+    let pix = min(vec2u(fragCoord.xy), res - vec2u(1u));
+    let pixel = pix.y * res.x + pix.x;
+    let skyCol = skyFor(pix);
+
+    let matCount = arrayLength(&materials);
+    if (matCount == 0u) {
+        labBuf[liveOffset() + pixel] = vec4f(skyCol, 1.0);
+        return vec4f(skyCol, 1.0);
+    }
+
+    let base = pixel * MAX_HITS * 2u;
+    let count = min(hitCount[pixel], MAX_HITS);
+    var col = vec3f(0.0);
+    var live = skyCol;
+    var sumW = 0.0;
+    for (var k = 0u; k < count; k++) {
+        let a = gbuf[base + k * 2u];
+        let b = gbuf[base + k * 2u + 1u];
+        let pos = a.xyz;
+        let weight = a.w;
+        let n = b.xyz;
+        let mat = bitcast<u32>(b.w);
+        let m = materials[min(mat, matCount - 1u)];
+        let ro = pos + n * 0.01;
+        let shadow_steps = select(SHADOW_STEPS_LATER, SHADOW_STEPS_FIRST, k == 0u);
+        let layerCol = weight * shadeDeferred(n, pos, k, pix, ro, m.albedo.rgb, shadow_steps);
+        if (k == 0u) { live = layerCol; }
+        col += layerCol;
+        sumW += weight;
+    }
+    labBuf[liveOffset() + pixel] = vec4f(live, 1.0);
+    let trans = clamp(1.0 - sumW, 0.0, 1.0);
+    return vec4f(col + trans * skyCol, 1.0);
+}
+
+// --- Brute-force reference: layer-0 direct light with area-light sampling ---
+
+fn hashU(x: u32) -> u32 {
+    var v = x;
+    v ^= v >> 16u;
+    v *= 0x7feb352du;
+    v ^= v >> 15u;
+    v *= 0x846ca68bu;
+    v ^= v >> 16u;
+    return v;
+}
+
+fn rand01(x: u32) -> f32 {
+    return f32(hashU(x) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn diskSample(u: vec2f) -> vec2f {
+    let a = 2.0 * u.x - 1.0;
+    let b = 2.0 * u.y - 1.0;
+    if (a == 0.0 && b == 0.0) { return vec2f(0.0, 0.0); }
+    if (abs(a) > abs(b)) {
+        let r = a;
+        let th = (PI * 0.25) * (b / a);
+        return vec2f(r * cos(th), r * sin(th));
+    }
+    let r = b;
+    let th = (PI * 0.5) - (PI * 0.25) * (a / b);
+    return vec2f(r * cos(th), r * sin(th));
+}
+
+struct Basis {
+    t: vec3f,
+    b: vec3f,
+}
+
+fn makeBasis(n: vec3f) -> Basis {
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    return Basis(t, b);
+}
+
+fn areaDisk(pixel: u32, sampleIdx: u32, slot: u32) -> vec2f {
+    let seed = hashU(pixel * 0x9e3779b9u + slot * 0x85ebca6bu + 0x1234567u);
+    let u1 = fract(rand01(seed) + f32(sampleIdx) * 0.7548776662);
+    let u2 = fract(rand01(hashU(seed)) + f32(sampleIdx) * 0.5698402910);
+    return diskSample(vec2f(u1, u2));
+}
+
+// Analytic thin-shell transmittance: sphere-trace the SDF, apply the same
+// single-shell tint as tintFor(1, mat) at every entry, stop on opaque shells.
+fn refTransmittance(ro: vec3f, l: vec3f, max_t: f32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    var T = vec3f(1.0);
+    var t = 0.02;
+    var inside = false;
+    for (var i = 0u; i < 256u; i++) {
+        if (t >= max_t) { break; }
+        let p = ro + l * t;
+        let item = evalScene(p);
+        let d = item.d;
+        let eps = 0.0015 * max(1.0, t);
+        if (inside) {
+            if (d > eps) {
+                inside = false;
+                t += eps * 0.5;
+            } else {
+                t += max(-d, eps * 0.75);
+            }
+        } else if (d <= eps) {
+            let m = materials[min(item.mat, matCount - 1u)];
+            let a = m.albedo.a;
+            let shell = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+            T *= shell;
+            if (a >= 0.99 || max(T.x, max(T.y, T.z)) <= 0.002) { return vec3f(0.0); }
+            inside = true;
+            t += eps * 1.5;
+        } else {
+            t += max(d * 0.9, eps * 0.5);
+        }
+    }
+    return T;
+}
+
+fn shadeRefLayer0(pixel: u32, sampleIdx: u32) -> vec3f {
+    let pix2 = vec2u(pixel % u32(camera.res.x), pixel / u32(camera.res.x));
+    let sky = skyFor(pix2);
+    let count = min(hitCount[pixel], MAX_HITS);
+    if (count == 0u) { return sky; }
+    let matCount = arrayLength(&materials);
+    let progCount = arrayLength(&program);
+    if (matCount == 0u || progCount == 0u) { return sky; }
+    let hdr = program[HEADER];
+    if (hdr.kind != K_HEADER) { return sky; }
+    let lightStart = hdr._pad.y;
+    if (lightStart > progCount) { return sky; }
+    let base = pixel * MAX_HITS * 2u;
+    let a0 = gbuf[base];
+    let b0 = gbuf[base + 1u];
+    let pos = a0.xyz;
+    let weight = a0.w;
+    let n = b0.xyz;
+    let mat = bitcast<u32>(b0.w);
+    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let ro = pos + n * 0.01;
+    var lit = vec3f(0.12);
+
+    for (var li = lightStart; li < progCount; li++) {
+        let ins = program[li];
+        if (ins.kind < 9u) { continue; }
+        let slot = li - lightStart;
+        var l: vec3f;
+        var att = 1.0;
+        var dist = 1.0;
+        if (ins.kind == 10u) {
+            let d = ins.params1.xyz;
+            let dl = length(d);
+            if (dl < 1e-4) { continue; }
+            l = d / dl;
+        } else {
+            let to = ins.centroid.xyz - ro;
+            dist = length(to);
+            l = to / max(dist, 1e-4);
+            let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
+            att = w * w / max(dist * dist, 0.01);
+        }
+        let ndl = max(dot(n, l), 0.0);
+        if (ndl <= 0.0) { continue; }
+        let weightL = ins.params0.x * att * ndl;
+        if (weightL < MIN_LIGHT_WEIGHT) { continue; }
+
+        let size = lightInfo[min(slot, 7u)].x;
+        let du = areaDisk(pixel, sampleIdx, slot);
+        var Tsum = vec3f(0.0);
+        if (ins.kind == 10u) {
+            let ang = clamp(size, 0.0, 1.2);
+            let basis = makeBasis(l);
+            let sd = normalize(l + tan(ang) * (du.x * basis.t + du.y * basis.b));
+            Tsum = refTransmittance(ro, sd, 30.0);
+        } else {
+            let rad = max(size, 0.0);
+            let L = ins.centroid.xyz;
+            let axis = normalize(L - ro);
+            let basis = makeBasis(axis);
+            let Q = L + rad * (du.x * basis.t + du.y * basis.b);
+            let toQ = Q - ro;
+            let tQ = length(toQ);
+            let sd = toQ / max(tQ, 1e-4);
+            Tsum = refTransmittance(ro, sd, tQ);
+        }
+        let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
+        lit += color * weightL * Tsum;
+    }
+    return weight * albedo * lit;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn refMain(@builtin(global_invocation_id) gid: vec3u) {
+    let res = vec2u(camera.res);
+    if (gid.x >= res.x || gid.y >= res.y) { return; }
+    let pixel = gid.y * res.x + gid.x;
+    let baseS = refGlobals.base;
+    let spp = refGlobals.spp;
+    var sum = vec3f(0.0);
+    for (var s = 0u; s < spp; s++) {
+        sum += shadeRefLayer0(pixel, baseS + s);
+    }
+    let ro = refOffset() + pixel;
+    labBuf[ro] = labBuf[ro] + vec4f(sum, 0.0);
+}

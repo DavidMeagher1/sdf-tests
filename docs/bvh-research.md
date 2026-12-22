@@ -956,3 +956,26 @@ Local files:
 - `src/lbvh.zig`, `src/encode.zig`, `src/test.lbvh.zig`, `src/test.tree.zig`
 - `src/web/shader.wgsl` (`map`, `mapLinear`, `evalRange`, `shadowTint`)
 - `src/stress.zig`, `src/stress/index.js`
+- `src/shadowlab.zig`, `src/shadowlab/*`, `docs/shadow-lab.md` (feature/shadow-lab)
+
+## 14. Shadow lab (feature branch, in progress)
+
+The shadow lab isolates shadow variants from the app so they can be measured
+against a brute-force analytic area-light reference before changing
+`src/web/shader.wgsl`. It keeps the baseline half-res cone trace + sparse
+bricks (UE distance-field shadows, Brixelizer-style bricks) and compares:
+
+- current baseline (`SHADOW_SOFTNESS=4`, closest-occluder `tintFor`);
+- IQ closest-point penumbra triangulation (https://iquilezles.org/articles/rmshadows/);
+- Beer-Lambert multi-occluder tint accumulation;
+- per-light source sizes (directional half-angle, point radius) setting the
+  cone sharpness.
+
+Initial 128-spp layer-0 reference results on the `contact` and `stack` scenes:
+per-light source size is the only variant that clearly beats the baseline
+(contact mean 0.869 -> 0.350/255, RMSE 5.02 -> 2.54; stack mean 0.998 -> 0.496,
+RMSE 6.13 -> 4.10). IQ triangulation needs continuous sphere-trace spacing and
+breaks on brick jumps/capped steps; Beer accumulation does not improve these
+scenes; a shared few-pixel edge residual (max ~104-167/255) remains. Details,
+tables, perf and next steps: `docs/shadow-lab.md`. App integration is not done
+yet.

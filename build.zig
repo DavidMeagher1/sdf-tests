@@ -123,6 +123,43 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_stress_html.step);
     b.getInstallStep().dependOn(&install_stress_js.step);
 
+    // Shadow lab: separate page for testing shadow algorithms against a
+    // brute-force analytic reference without touching app files.
+    const shadowlab_exe = b.addExecutable(.{
+        .name = "shadowlab",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/shadowlab.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    shadowlab_exe.entry = .disabled;
+    shadowlab_exe.rdynamic = true;
+    const install_shadowlab_exe = b.addInstallFileWithDir(
+        shadowlab_exe.getEmittedBin(),
+        .{ .custom = "shadowlab" },
+        "shadowlab.wasm",
+    );
+    const install_shadowlab_html = b.addInstallFileWithDir(
+        b.path("src/shadowlab/index.html"),
+        .{ .custom = "shadowlab" },
+        "index.html",
+    );
+    const install_shadowlab_js = b.addInstallFileWithDir(
+        b.path("src/shadowlab/index.js"),
+        .{ .custom = "shadowlab" },
+        "index.js",
+    );
+    const install_controls_shadowlab = b.addInstallFileWithDir(
+        b.path("src/web/camera_controls.js"),
+        .{ .custom = "shadowlab" },
+        "camera_controls.js",
+    );
+    b.getInstallStep().dependOn(&install_controls_shadowlab.step);
+    b.getInstallStep().dependOn(&install_shadowlab_exe.step);
+    b.getInstallStep().dependOn(&install_shadowlab_html.step);
+    b.getInstallStep().dependOn(&install_shadowlab_js.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.
