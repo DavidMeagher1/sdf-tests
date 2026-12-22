@@ -50,6 +50,11 @@ const state = {
     countersOn: params.get("counters") === "1" || initialRefMode,
 };
 const SOURCE_NAMES = ["both", "emitters", "lights"];
+const TONE_NAMES = ["linear", "gamma", "reinhard", "aces"];
+const toneParam = params.get("tone") ?? (sceneParam === 1 ? "aces" : "linear");
+const toneMode = Math.max(0, TONE_NAMES.indexOf(toneParam));
+const exposureParam = parseFloat(params.get("exposure") ?? "");
+const exposure = Number.isFinite(exposureParam) ? Math.max(0.05, Math.min(8, exposureParam)) : (sceneParam === 1 ? 1.25 : 1.0);
 const MAX_REF_SAMPLES = 256;
 const REF_SPP = 4;
 let refSamples = 0;
@@ -122,6 +127,7 @@ const rcGlobalsBytes = new ArrayBuffer(256 * 8);
 const rcGlobalsU32 = new Uint32Array(rcGlobalsBytes);
 const compGlobalsBytes = new ArrayBuffer(32);
 const compGlobalsU32 = new Uint32Array(compGlobalsBytes);
+const compGlobalsF32 = new Float32Array(compGlobalsBytes);
 
 if (!navigator.gpu) throw new Error("WebGPU is not supported in this browser.");
 await initWebGPU();
@@ -329,6 +335,8 @@ async function initWebGPU() {
             closeup,
             scene: sceneName,
             lightScale,
+            tone: TONE_NAMES[toneMode],
+            exposure,
             camera: (() => {
                 const cv = new DataView(instance.exports.memory.buffer, instance.exports.camera_ptr(), instance.exports.camera_len());
                 return {
@@ -645,8 +653,8 @@ function frame(now) {
     compGlobalsU32[2] = outEmiOff;
     compGlobalsU32[3] = outRefOff;
     compGlobalsU32[4] = state.rcEnabled ? 1 : 0;
-    compGlobalsU32[5] = 0;
-    compGlobalsU32[6] = 0;
+    compGlobalsU32[5] = toneMode;
+    compGlobalsF32[6] = exposure;
     compGlobalsU32[7] = 0;
     device.queue.writeBuffer(compGlobalsBuffer, 0, compGlobalsBytes);
 
