@@ -1,0 +1,418 @@
+# Radiance Cascades 3D: screenspace probes with world-space intervals
+
+Date: 2026-12-22
+Branch: `stress-tests` (`feature/radiance-cascades` merged)
+
+Note: on `main` this document is a research record only. The RC labs and the
+RC3D stress page are built on `stress-tests`, not on `main`; the app renderer
+does not use radiance cascades yet.
+
+Standalone 3D lab that extends the 2D Flatland prototype to a real 3D scene:
+screen-space surface probes storing world-space radiance intervals as
+`(radiance.rgb, transparency)` over full-sphere latitude/longitude directions.
+It is still separate from the app renderer (`src/web/shader.wgsl`,
+`src/web/index.js`) and does not touch primary visibility, the G-buffer path,
+or tinted shadows.
+
+References:
+
+- Alexander Sannikov, *Radiance Cascades*, section "Screen space probes with
+  world space radiance intervals" (`Raikiri/RadianceCascadesPaper`): probes on
+  the depth buffer with octahedral/directional radiance intervals, bilateral
+  spatial interpolation, bilinear directional interpolation, world-space
+  interval tracing, diffuse irradiance by merging cascades onto cascade 0.
+- Rouli Freeman, Alexander Sannikov, Adrian Margel, *Holographic Radiance
+  Cascades for 2D Global Illumination*, arXiv:2505.02041: combining short
+  radiance intervals, cascade scaling `dp ~ 2^i`, `t_i ~ 2^i`.
+- Rouli Freeman, Alexander Sannikov, James Pitt-Francis, *Split Radiance
+  Cascades: Real-Time Global Illumination via Sparse Radiance Probes*,
+  arXiv:2607.20384: 3D world-space probes / ray splitting / temporal reuse
+  (future direction, not implemented here).
+
+## What is implemented
+
+Page: `zig-out/cascades3d/` (built from `src/cascades3d.zig`,
+`src/cascades3d/shader.wgsl`, `src/cascades3d/index.js`,
+`src/cascades3d/index.html`). Layout math is in `src/rc3d.zig`, covered by
+`src/test.rc3d.zig`.
+
+Scene (10 primitives, analytic SDF): room with floor, back wall and left wall
+(open right/front for sun), a large red sphere with an animated teal spherical
+cut on its surface, a sage-teal rounded box, a yellow rounded box, a violet
+sphere, and two moving emissive orbs (warm and cyan). Directional sun with
+SDF shadowing + emission form the direct source field; cascades supply one
+diffuse bounce. Camera: fixed perspective, position `(0.2, 2.9, 5.4)`,
+target `(0.0, 0.95, -0.4)`, 52 degree vertical FOV.
+
+### Cascade layout
+
+- Cascade `i` uses a screen-probe grid that halves in each screen axis per
+  cascade (fixed lattice origin `0.5 * step0`, `+2` padding probes per axis so
+  parent probes sample child probes at exact `(ix/2, iy/2)` coordinates).
+- Angular grid is latitude/longitude `az x pol`; each cascade doubles one
+  axis, alternating azimuth and polar (`double_az`), so directions double per
+  cascade and total memory halves per cascade (bounded by ~2x cascade 0 like
+  the 2D layout).
+- Cascade 0 covers `[0, t0]`; cascade `i > 0` covers
+  `[2^(i-1) t0, 2^i t0]`. Merge front-to-back:
+  `L[a,c] = L[a,b] + beta[a,b] L[b,c]`, `beta[a,c] = beta[a,b] beta[b,c]`.
+
+Default layout (`Config` in `src/rc3d.zig`, URL-overridable):
+
+| parameter | value | notes |
+|---|---|---|
+| `w0 x h0` | 72 x 48 probes | 10 px probe spacing; 8 px at `w0=90&h0=60` |
+| `az0 x pol0` | 8 x 8 | 64 full-sphere directions in cascade 0 |
+| `levels` | 4 | intervals cover out to 8.0 world |
+| `t0` | 1.0 | cascade 0 covers `[0, 1.0]` |
+| texels / probes | 456,320 / 4,749 | vec4f cascades, ~7.3 MB |
+
+### WebGPU passes
+
+1. `primaryMain` (full-res 720x480, 8x8): analytic SDF raymarch along camera
+   rays into a packed G-buffer (`pos.xyz + hit`, `normal.xyz + material`).
+2. `probePrepMain`: snaps every probe of every cascade to its screen pixel and
+   copies the G-buffer surface position/normal; background probes are marked
+   invalid and stay transparent in the cascades.
+3. `fillMain`: one thread per cascade texel. Traces the probe's world-space
+   interval `[t0, t1]` against the full 3D SDF along its direction (ray
+   starts `pos + normal * 0.004`), evaluating emission + shadowed sun source
+   radiance on hit, transparent `(0, alpha 1)` on miss. Because probes are
+   screen-space but interval rays are world-space, offscreen emitters and
+   occluded geometry still contribute to visible probes.
+4. `mergeMain` (one dispatch per cascade high to low): merges child cascade
+   `i+1` into parent `i` in place. Child probes are sampled bilinearly at
+   `(ix/2, iy/2)` with depth/normal similarity weights (tolerance scales with
+   depth and view obliquity), and child directions are averaged in pairs
+   (azimuth pair or polar pair, whichever axis doubled). Opaque parent texels
+   skip the child lookup.
+5. `probeIrrMain`: projects merged cascade 0 at every cascade-0 probe onto
+   diffuse irradiance-ratio `(1/pi) * integral L(w) max(cos(w - n), 0) dOmega`
+   using a 16x8 sub-grid with solid-angle weights (latitude/longitude bins are
+   not equal solid angle) and bilinear angular reconstruction between the 64
+   stored directions.
+6. `resolveMain` (full-res): direct source radiance at the G-buffer surface +
+   albedo x indirect. Indirect is a 4x4 probe-neighborhood sample with a
+   Gaussian spatial kernel (sigma 0.9 probe cells) times depth/normal
+   similarity, falling back to plain spatial weights when all similarity
+   weights vanish. Views: final / indirect / direct.
+7. `refMain` + `refResolveMain`: progressive brute-force reference for a
+   frozen frame. Cosine-weighted hemisphere samples (R2 quasi-random sequence
+   with per-pixel rotation), one SDF first-hit ray per sample, source radiance
+   at hit, accumulated in f32 until 512 spp (4 spp/frame, ~1-2 s paused).
+8. `pixelMain`: full-screen triangle, reads outRc or outRef, exposure 1.6,
+   `1 - exp(-c)` tonemap, gamma 2.2.
+
+Uniforms: dynamic-offset 256-byte slots for the 160-byte `Globals` (slot 0
+globals, slots 1..levels-1 merge cascade ids). Scene data (16 primitives,
+10 materials, 8 cascade metas, 1600 bytes) is one static uniform buffer.
+Storage buffers stay at 7 for compute and 2 read-only for the fragment stage.
+GPU timestamps (when `timestamp-query` is available) report primary / prep /
+fill / merge / irr / resolve / reference / render ms.
+
+### Controls and URL parameters
+
+- Space: pause/resume; G: cascades/reference (entering reference auto-pauses
+  to accumulate); V: final / indirect / direct; M: readback compare.
+- URL: `mode=ref`, `view=final|indirect|direct`, `paused=1`, `time=<s>`,
+  `w0`, `h0`, `az0`, `pol0`, `levels`, `t0`, `exposure`.
+- `window.__rc` exposes `state`, `setMode`, `setView`, `setPause`, `setTime`,
+  `compare()`, `info()` for browser automation.
+
+## Measurements
+
+Conditions: 720x480, scale 1, one visible tab, default config above,
+reference 512 spp frozen frame, display-referred 0-255 (exposure 1.6,
+tonemap, gamma 2.2).
+
+At t = 1.0 s (cascades vs reference):
+
+| view | mean abs diff | RMSE | max abs diff |
+|---|---|---|---|
+| direct (sanity check) | 0.000 | 0.000 | 0.0 |
+| indirect only | 5.31 | 7.16 | 106.3 |
+| final (direct + 1 bounce) | 1.72 | 2.93 | 106.3 |
+
+At t = 3.5 s: final mean abs diff 1.73, RMSE 2.97, max 106.3. Largest errors
+are at silhouettes and contact shadow boundaries.
+
+Cost (playing, animated scene, 120 fps vsync cap):
+
+- fps: ~118 fps.
+- GPU timestamps (median of 16 samples, 4.33-7.93 ms range): total 5.83 ms =
+  primary 1.11, prep ~0.0, fill 2.56, merge 0.26, irr 0.79, resolve 0.98,
+  render 0.13. Timestamps are quantized and fluctuate with GPU state.
+- Reference accumulation adds roughly 0.7-1.3 ms/frame while converging.
+
+Host tests: 60/60 pass (`zig build test`), including 5 new 3D layout tests.
+No browser console errors. App and stress pages unchanged (stress n=8 still
+~114 fps, no console errors).
+
+### Config exploration (indirect view mean / final mean in 0-255 units)
+
+| config | texels | indirect mean | final mean | notes |
+|---|---|---|---|---|
+| levels=6, t0=0.25, w=90x60, az8 x pol4 | 394,624 | 7.93 | 2.69 | initial layout; blotchy probe irradiance |
+| levels=4, t0=1.0, az8 x pol4 | 349,568 | 6.19 | 1.72 | fewer levels + larger base interval better and cheaper |
+| levels=4, t0=1.0, az8 x pol8, w=72x48 | 456,320 | 5.31 | 1.71 | chosen default |
+| levels=4, t0=1.0, az8 x pol8, w=90x60 | 699,136 | 4.51 | 1.41 | better quality, ~2 ms more fill |
+| levels=4, t0=1.0, az8 x pol8, w=60x40 | 324,992 | 6.28 | 2.00 | cheapest usable; visibly softer |
+| levels=4, t0=1.0, az16 x pol8, w=90x60 | 1,398,272 | 4.36 | - | diminishing returns at 2x cost |
+| levels=7, t0=0.125, w=90x60, az8 x pol4 | 419,200 | 23.48 | 7.16 | too many cascades / base interval too short |
+
+Rows marked with `w=60x40`, `az16 x pol8` and the `levels=7` row were measured
+before the 4x4 probe filter was added; the filter improved the other rows by
+0.3-0.5 units, so the relative comparison stands.
+
+## Findings and trade-offs
+
+- **Angular aliasing dominates, not spatial resolution.** With 32 full-sphere
+  directions (8x4) each probe's hemisphere estimate varies visibly between
+  neighbors, producing 8-10 px blotches on walls. Raising polar resolution to
+  8 and then azimuth to 16 reduced the error much more than doubling probe
+  density (`w0=180` at az8 x pol4 did not help: indirect 6.31 vs 6.19 at
+  half the resolution). The chosen default uses 64 directions at 10 px probe
+  spacing. A 4x4 spatial-depth/normal bilateral probe filter (previously a
+  2x2 bilinear tap) reduced blotchiness and clipped error by ~0.3-0.5 units.
+- **Larger base interval + fewer cascades wins here.** `t0=1.0` with 4
+  cascades beat `t0=0.25` with 6 cascades in both error and cost. Pushing the
+  other way (`t0=0.125`, 7 cascades) got much worse (indirect 23.5): coarse
+  cascades at small intervals are spatially undersampled (penumbra condition).
+- **Latitude/longitude direction bins are not equal solid angle.** Irradiance
+  integration uses per-bin solid-angle weights on a 16x8 sub-grid and clamps
+  the polar interpolation at the poles. An octahedral or cube-sphere
+  parametrization would sample more uniformly and is the natural next
+  improvement.
+- **Stability fixes found while building this:** WGSL reserves `meta` (field
+  renamed `chains`); bilateral probe tolerances must scale with view
+  obliquity (`1 / |dot(view, normal)|`) or valid probes on grazing walls get
+  rejected; a fixed lattice origin across cascades is required for exact
+  `(ix/2, iy/2)` child sampling (locked by a host test).
+- **Remaining visible artifact:** the indirect-only debug view still shows
+  lumpy colored glow patches on walls around the small emissive orbs, because
+  each probe only samples 64 discrete directions and small emitters fall
+  between direction bins. In the final view (direct sun dominates) the result
+  reads as soft colored bounce and is close to the reference (mean ~1.7/255,
+  RMSE ~2.9), but it is an approximation, not converged GI.
+
+## Stress harness (1k SDFs)
+
+Page: `zig-out/rc3dstress/`, built from `src/rc3dstress.zig` and
+`src/rc3dstress/` (`rc.wgsl`, `composite.wgsl`, `index.js`, `index.html`).
+It reuses the existing stress scene/acceleration modules (`src/sdf.zig`,
+`src/encode.zig`, `src/tiles.zig`, `src/bricks.zig`), the unchanged app shader
+`src/web/shader.wgsl`, shared `src/web/camera_controls.js`, and the RC layout
+from `src/rc3d.zig`. The original stress files are untouched.
+
+Scene and base renderer are the same as the `stress-tests` page plus RC
+emitters: `n x n` grid of SDF objects (`n = 1..32`, 32x32 = 1024 objects +
+floor + cuts, 3772 instructions with the 3 orbs), 1 directional + 3 orbiting
+point lights, animated bobbing/cuts, full analytic primary via tile candidate
+lists, sparse static floor + dynamic object bricks (1458 + 1254 bricks at
+n=32, volume 212x32x212), half-res tinted cone shadows. The app shader renders
+the scene to an offscreen `rgba16float` texture; a composite pass adds RC
+result terms.
+
+### Emitters and source modes
+
+- Three moving emissive spheres (warm, cyan, green; radius 0.46/0.40/0.36)
+  orbit above the centre of the grid, visible in closeup and as bright dots
+  in overview. Materials 10..12 are emitter albedos; `rc.wgsl` adds
+  `EMIT_STRENGTH (1.5) * albedo` as emission on bounce hits, and `resolveMain`
+  writes the layer-0 emission term for the composite so emitters glow in
+  final/direct views without modifying the app shader.
+- Optional `?emit=N` (0..64) deterministically turns N grid objects emissive
+  (cycling warm/cyan/green) to stress transport with many emitters spread
+  across the 1k grid.
+- Source modes (`?src=both|emitters|lights`, key `X`): bounce-hit source
+  radiance = lights + emission (both, default), emission only, or lights only.
+  This isolates emitter-driven GI from the 4-light bounce.
+
+### Scene presets: grid and dim gallery, fly camera
+
+- Default `scene=grid` is the stress grid described below (unchanged
+  behaviour, aside from display tonemap/gamma in the composite).
+- `?scene=dim` builds a dimly lit gallery with the same `n x n` object count
+  (default `n=10` = 100 objects, `?n=` up to 32): objects are lifted into
+  layered 3D clusters (`y` offset wave 0..2.6) above a larger floor, direct
+  lights are scaled by `?lights=` (default `0.06` vs 1.0 for grid), and 10
+  emissive orbs (3 hero orbs + 7 drifting orbs scattered through the volume)
+  provide most of the lighting via RC indirect. Default camera starts inside
+  the object cloud edge looking across it. `emit=N` works here too.
+- `rc3dstress` uses the shared camera controls in a new first-person **fly**
+  mode (`src/web/camera_controls.js` option `{ fly: true }`): drag looks,
+  `WASD` flies along the view direction, `Q/E` moves down/up, `Shift` is 2.5x
+  speed, wheel moves forward/back, `R` resets to the preset camera. Existing
+  app/stress pages still use the default orbit controls unchanged.
+- Composite writes linear radiance directly to the canvas with no tone
+  mapping (same as the original stress page; values clamp at 0-1). The dim
+  gallery is therefore dark and saturated by default; use `?lights=` (e.g.
+  `lights=0.15`) to raise the direct-light level. Validation compare still
+  reads the raw linear buffers with its own exposure 1.6 display transform.
+- Measured dim gallery at default `n=10` (100 objects, 450+363 bricks,
+  volume 117x35x117): ~96-106 fps while flying, GPU ~6.5-7.5 ms (RC ~1.05-1.18
+  ms: fill 0.33-0.39, merge 0.13, irr 0.13, resolve 0.46-0.52). Validation at
+  frozen t=1.0, 256 spp indirect view: both-sources mean 3.21 / RMSE 6.84 /
+  linear mean 0.0015; emitters-only mean 3.69 / RMSE 8.03 / linear mean 0.0013
+  (counters 217,984 fill rays, 100,260 hits, 744 emitter hits, 2460 active
+  probes). Emitters account for ~87% of the linear indirect energy there.
+
+### RC wiring
+
+- `rc.wgsl` reads the existing camera uniform, program, materials, volume
+  brick atlas, tile/brick maps, packed G-buffer and hitCount as read-only
+  inputs; one combined `rc_buf` holds cascades, probe data, probe irradiance,
+  full-res indirect, layer-0 emission, reference indirect and reference
+  accumulation (8 storage bindings total with the counters buffer).
+- `probePrepMain` places cascade probes on the G-buffer layer 0 surface.
+- `fillMain` traces each probe's world-space interval against the **sparse
+  brick atlas**: empty cells are jumped by cell-boundary intersection, occupied
+  cells are sphere-traced with their trilinear brick SDF; the analytic
+  gradient comes from the same 8 corner values, and material from the nearest
+  brick sample.
+- Bounce-hit direct light is **unshadowed** for both RC and reference (the
+  direct shadowed lighting remains full-quality in the existing app-shader
+  primary/shadow pipeline). Both RC and reference use the same brick tracer
+  and source model, so the comparison isolates cascade transport error from
+  brick-field approximation; indirect is layer 0 only (translucent layers do
+  not receive separate RC indirect).
+
+### Validation: brick-space reference, compare, counters
+
+- `refMain` accumulates a progressive brute-force reference for the indirect
+  term: cosine-weighted hemisphere samples from each G-buffer layer-0 surface,
+  traced against the same sparse brick atlas with the same source mode,
+  accumulated in f32 up to 256 spp (4 spp/frame while paused). `refResolveMain`
+  writes `albedo * reference_irradiance`, the same units as the RC indirect
+  buffer.
+- View modes (`V` / `?rview=`): `final` (scene + emission + RC indirect),
+  `indirect`, `direct` (scene + emission), `ref final`, `ref indirect`,
+  `diff` (`8 * |RC - ref|`). Entering reference views auto-pauses; `Space`
+  toggles pause, `B` toggles reference accumulation, `M` runs `compare()`.
+- `compare()` reads back the RC indirect and reference indirect buffers and
+  reports display-referred mean abs diff / RMSE / max (exposure 1.6,
+  `1 - exp(-c)`, gamma 2.2, 0-255) plus raw linear mean abs diff, with worst
+  pixels. URL `?mode=ref&paused=1&time=...` starts directly in validation mode.
+- Optional counters (`?counters=1`, automatically on in reference mode) count
+  valid fill rays, surface hits, emitter hits and active probes via atomics in
+  `fillMain`/`probePrepMain`; stats show them and GPU timestamps now report
+  the RC pass breakdown (`prep`, `fill`, `merge`, `irr`, `resolve`) plus
+  `ref` separately.
+
+### Ramp-up safety
+
+`?ramp=1` starts at `n=1` and steps
+`[1, 2, 3, 4, 6, 8, 12, 16, 24, 32]` every `hold` ms (default 2500 ms),
+rebuilding the scene between steps. It renders one frame per rAF (no burst
+loop), logs each step's average fps, worst frame time and median GPU ms, and
+halts + backs off to the previous safe `n` if a step falls below 16 fps, has a
+frame slower than 250 ms, or has median GPU time above 45 ms. Reference mode
+is paused, single-frame per rAF and only used on demand; it is never part of
+the performance ramp.
+
+### Performance measurements
+
+720x480, scale 1, one visible tab, defaults (`w0=72,h0=48,az0=8,pol0=8,
+levels=4,t0=1.0` -> 456,320 texels, 4,749 probes, ~7.3 MB cascade data +
+16 MB output/reference sections), animated scene, emitters on.
+
+Ramp overview (`?ramp=1&hold=1200`, one run per n):
+
+| n | instr | bricks (static+dynamic) | avg fps | median GPU ms |
+|---|---|---|---|---|
+| 1 | 21 | 338+12 | 114.7 | 7.34 |
+| 2 | 32 | 338+34 | 120.8 | 6.95 |
+| 3 | 49 | 338+34 | 120.8 | 6.62 |
+| 4 | 76 | 338+70 | 119.0 | 7.01 |
+| 6 | 148 | 338+120 | 120.8 | 7.67 |
+| 8 | 252 | 338+122 | 101.2 | 9.11 |
+| 12 | 544 | 338+230 | 103.6 | 9.24 |
+| 16 | 956 | 450+338 | 99.6 | 9.44 |
+| 24 | 2128 | 882+722 | 101.8 | 9.31 |
+| 32 | 3772 | 1458+1254 | 97.0 | 10.22 |
+
+Ramp closeup (`?ramp=1&view=close&hold=1200`): n=1 117 fps / 6.4 ms,
+n=3 121 / 6.6, n=8 100 / 9.1, n=12 90 / 10.6, n=16 83 / 12.1,
+n=24 72 / 15.0, n=32 56.7 fps / 18.2 ms (worst frame 42 ms; no halt).
+
+Fixed-spot checks at n=32 (defaults, animation playing):
+
+| view | fps | GPU total | bake | primary | RC | shadow | scene | comp |
+|---|---|---|---|---|---|---|---|---|
+| overview | 96.5 | 9.83 ms | 0.72 | 2.23 | 1.25 | 4.00 | 1.44 | 0.20 |
+| closeup | 63.7 | 17.10 ms | 0.72 | 6.49 | 1.70 | 5.57 | 2.42 | 0.20 |
+| overview `emit=32` | 93.4 | 9.83 ms | 0.72 | 2.29 | 1.18 | 4.00 | 1.44 | 0.20 |
+
+RC breakdown at overview n=32: prep 0.07, fill 0.46, merge 0.13, irr 0.13,
+resolve 0.46 ms. At closeup: prep ~0.0, fill 0.52, merge 0.13, irr 0.39,
+resolve 0.66 ms. RC transport still scales with RC texel count, not object
+count: at 1024 SDFs + 3 moving emitters it adds ~1.3-1.7 ms of GPU work.
+Adding emitters raised closeup total cost (primary +1.5 ms, scene +0.3 ms)
+versus the pre-emitter harness; the closeup ramp average is 56.7 fps with
+worst frame 42 ms, so closeup with RC is around 55-65 fps rather than the
+60-70 fps of the 3D-lab-free stress page.
+
+### Validation measurements
+
+Frozen frame t=1.0, reference 256 spp, display-referred 0-255 (exposure 1.6,
+tonemap, gamma 2.2), `rview=indirect`. Lower is better; linear mean abs diff
+is on raw radiance.
+
+| scene | view | src | emit= | mean | RMSE | max | linear mean | fill rays / hits / emitter hits / probes |
+|---|---|---|---|---|---|---|---|---|
+| n=8 | overview | both | 0 | 6.16 | 10.42 | 164.9 | 0.0066 | 285696 / 155148 / 1641 / 3193 |
+| n=32 | overview | both | 0 | 7.36 | 15.49 | 158.3 | 0.0081 | 185088 / 105588 / 67 / 2070 |
+| n=32 | closeup | both | 0 | 9.01 | 14.29 | 149.2 | 0.0130 | 344128 / 196906 / 1616 / 3836 |
+| n=32 | overview | emitters | 0 | 0.93 | 4.11 | 199.6 | 0.0002 | 185088 / 105588 / 67 / 2070 |
+| n=32 | closeup | emitters | 0 | 7.59 | 11.87 | 191.0 | 0.0022 | 344128 / 196906 / 1616 / 3836 |
+| n=32 | overview | emitters | 16 | 1.28 | 5.49 | 244.2 | 0.0003 | 185088 / 105588 / 111 / 2070 |
+| n=32 | closeup | emitters | 16 | 7.84 | 12.35 | 244.2 | 0.0024 | 344128 / 196906 / 1776 / 3836 |
+| n=32 | overview | emitters | 32 | 1.36 | 6.00 | 244.2 | 0.0004 | 185088 / 105588 / 136 / 2070 |
+| n=32 | closeup | emitters | 32 | 7.91 | 12.53 | 244.2 | 0.0024 | 344128 / 196906 / 1950 / 3836 |
+| n=32 | overview | both | 0, az16xpol8 | 7.26 | 15.37 | 157.6 | 0.0080 | 370176 / 210949 / 129 / 2070 |
+| n=32 | closeup | both | 0, az16xpol8 | 8.65 | 14.02 | 149.2 | 0.0125 | 688256 / 394029 / 3237 / 3836 |
+| dim n=10 | overview | both | 0 | 3.21 | 6.84 | 214.7 | 0.0015 | 217984 / 100260 / 744 / 2460 |
+| dim n=10 | overview | emitters | 0 | 3.69 | 8.03 | 239.7 | 0.0013 | 217984 / 100260 / 744 / 2460 |
+
+Notes on the numbers:
+
+- Fill rays are fewer than total texels because probes over background
+  pixels are invalid and skipped (456,320 texels -> 185,088 valid overview
+  rays, 344,128 closeup). Surface-hit counts (105k overview / 197k closeup)
+  confirm the cascades are tracing into the 1k-object scene.
+- Emitter hits are much higher in closeup (1616 with 3 orbs, 1776-1950 with
+  16-32 grid emitters) than in overview (67-136): the small orbs subtend a
+  small solid angle from overview probes and 64 directions per probe rarely
+  land on them. This is a real under-sampling limit of the current angular
+  resolution, visible as emitters contributing almost nothing in overview
+  indirect-only validation (linear mean 0.0002-0.0004).
+- Error is dominated by spatial blur from the 72x48 probe grid plus the 4x4
+  probe-irradiance filter at object/edge frequencies, not by range truncation
+  or angular resolution: raising levels to 5/6 left n=32 overview both-source
+  error at ~7.4/255 (16-32 range), and doubling azimuth resolution (az16xpol8)
+  only moved it 7.36 -> 7.26 (overview) and 9.01 -> 8.65 (closeup) at 2x RC
+  texels/cost. Worst pixels are emissive/high-contrast edges; raw linear mean
+  error is small (~0.008-0.013).
+- The reference shares the sparse-brick tracer and unshadowed bounce source
+  with RC, so these numbers isolate cascade transport (interval fill/merge,
+  probe projection, spatial upsample) from brick-field coarseness.
+
+No browser console errors at any ramp step or validation run for overview or
+closeup. Host tests remain 60/60 (`zig build test`).
+
+## Not done / next steps toward app integration
+
+- Not wired into the app renderer or `lightMain`; primary visibility, the
+  6-hit G-buffer and tinted direct shadows are untouched. This remains an
+  indirect-GI/ambient addition direction.
+- Single diffuse bounce from emission + sun source only; no multi-bounce, no
+  specular, no temporal reprojection (Split RC style) and no probe relocation
+  / checkerboard classification.
+- Cost is acceptable for a lab (~5.8 ms GPU at default) but heavy relative to
+  the app's current budget. Next cost levers: in-cascade interval extension
+  (trace short then double via shift+merge), fewer/half-res fill rays or
+  hierarchical fill against the existing sparse brick SDF instead of analytic
+  scene evaluation, caching static probes, and temporal reuse.
+- Direction parametrization and probe filtering (octahedral map, better
+  hemisphere quadrature, per-pixel normal correction) are the main quality
+  levers before considering a main-renderer integration.

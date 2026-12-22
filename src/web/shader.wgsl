@@ -61,7 +61,8 @@ const MAX_STEPS: u32 = 256u;
 const SHADOW_HITS: u32 = 4u;
 const SHADOW_STEPS_FIRST: u32 = 24u;
 const SHADOW_STEPS_LATER: u32 = 12u;
-const SHADOW_SOFTNESS: f32 = 4.0;
+const SHADOW_SHARPNESS_MIN: f32 = 0.25;
+const SHADOW_SHARPNESS_MAX: f32 = 128.0;
 const MIN_LIGHT_WEIGHT: f32 = 0.01;
 const LINEAR_MAX_LEAVES: u32 = 100u;
 const TILE_SIZE: u32 = 8u;
@@ -557,12 +558,24 @@ fn normalGroup(p: vec3f, slot: u32) -> vec3f {
 
 
 // Approximate tinted soft shadow: cone-trace the coarse SDF volume toward the
-// light (Unreal/iq cone visibility), then tint by the occluder's material
-// (not exact per-shell transparency).
+// light, then tint by the occluder's material (not exact per-shell transparency).
 // Cone-traced tinted visibility (UE half-res shadows): returns
 // (occlusion 0..1, closest-occluder material id). Shared by the half-res
 // shadow pass and the full-res edge fallback.
-fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32) -> vec2f {
+// Per-light penumbra sharpness (shadow lab `source` variant, docs/shadow-lab.md):
+// directional lights use their half-angle, point lights use radius and distance.
+fn coneSharpness(lightKind: u32, dist: f32, sourceSize: f32) -> f32 {
+    var k = SHADOW_SHARPNESS_MAX;
+    if (lightKind == 10u) {
+        let angle = clamp(sourceSize, 0.002, 1.2);
+        k = 1.0 / tan(angle);
+    } else {
+        k = dist / max(sourceSize, 0.002);
+    }
+    return clamp(k, SHADOW_SHARPNESS_MIN, SHADOW_SHARPNESS_MAX);
+}
+
+fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> vec2f {
     let dim = camera.vol_dim.xyz;
     let bd = camera.brick_dim.xyz;
     if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
@@ -630,7 +643,7 @@ fn coneShadow(ro: vec3f, l: vec3f, max_t: f32, steps: u32) -> vec2f {
             break;
         }
         if (!got) { break; }
-        let ratio = SHADOW_SOFTNESS * d / t;
+        let ratio = sharpness * d / t;
         if (ratio < vis) {
             vis = ratio;
             best_mat = sampleBrickMat(slot, fp, cell3);
@@ -663,8 +676,8 @@ fn tintFor(occ: f32, mat: u32) -> vec3f {
     return mix(vec3f(1.0), tint, occ);
 }
 
-fn shadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32) -> vec3f {
-    let cs = coneShadow(ro, l, max_t, steps);
+fn shadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, sharpness: f32) -> vec3f {
+    let cs = coneShadow(ro, l, max_t, steps, sharpness);
     return tintFor(cs.x, u32(cs.y));
 }
 
@@ -876,6 +889,7 @@ fn shadowFlatMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_
         var l = vec3f(0.0);
         var att = 1.0;
         var max_t = 30.0;
+        var lightDist = 1.0;
         var valid = true;
         if (ins.kind == 10u) {
             let d = ins.params1.xyz;
@@ -888,6 +902,7 @@ fn shadowFlatMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_
         } else if (ins.kind == 9u) {
             let to = ins.centroid.xyz - pShadow;
             let dist = length(to);
+            lightDist = dist;
             l = to / max(dist, 1e-4);
             let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
             att = w * w / max(dist * dist, 0.01);
@@ -900,7 +915,8 @@ fn shadowFlatMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_
             if (ndl > 0.0) {
                 let weight = ins.params0.x * att * ndl;
                 if (weight >= MIN_LIGHT_WEIGHT) {
-                    let cs = coneShadow(pShadow, l, max_t, steps);
+                    let sharpness = coneSharpness(ins.kind, lightDist, ins.params0.w);
+                    let cs = coneShadow(pShadow, l, max_t, steps, sharpness);
                     tint = tintFor(cs.x, u32(cs.y));
                 }
             }
@@ -1003,6 +1019,7 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albe
         var l: vec3f;
         var att = 1.0;
         var max_t = 30.0;
+        var dist = 1.0;
 
         if (ins.kind == 10u) {
             let d = ins.params1.xyz;
@@ -1011,7 +1028,7 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albe
             l = d / dl;
         } else {
             let to = ins.centroid.xyz - ro;
-            let dist = length(to);
+            dist = length(to);
             l = to / max(dist, 1e-4);
             let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
             att = w * w / max(dist * dist, 0.01);
@@ -1032,7 +1049,8 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albe
             acc += shadowBuf[tap.i3 * lightCount + slot].xyz * tap.w3;
             tint = acc / tap.wsum;
         } else {
-            tint = shadowTint(ro, l, max_t, shadow_steps);
+            let sharpness = coneSharpness(ins.kind, dist, ins.params0.w);
+            tint = shadowTint(ro, l, max_t, shadow_steps, sharpness);
         }
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;

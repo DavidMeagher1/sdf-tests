@@ -226,7 +226,7 @@ test "point light encodes position, material, intensity and range" {
     try t.append(gpa, .{
         .material = 3,
         .centroid = .{ 1, 2, 3 },
-        .shape = .{ .light_point = .{ .intensity = 2.0, .range = 4.0 } },
+        .shape = .{ .light_point = .{ .intensity = 2.0, .range = 4.0, .radius = 0.35 } },
     });
 
     const prog = try enc.encode(3, gpa, &t);
@@ -240,18 +240,18 @@ test "point light encodes position, material, intensity and range" {
     try std.testing.expectEqual(kind.light_point, l.kind);
     try std.testing.expectEqual(@as(u32, 3), l.material);
     try expectVec4(.{ 1, 2, 3, 0 }, l.centroid);
-    try expectVec4(.{ 2.0, 0.25, 4.0, 0 }, l.params0);
+    try expectVec4(.{ 2.0, 0.25, 4.0, 0.35 }, l.params0);
     try expectVec4(.{ 0, 0, 0, 0 }, l.params1);
 }
 
-test "directional light encodes direction and material" {
+test "directional light encodes direction, angle and material" {
     const gpa = std.testing.allocator;
     var t = try sdf.Tree(3).init(gpa);
     defer t.deinit(gpa);
     try t.append(gpa, ball(1));
     try t.append(gpa, .{
         .material = 4,
-        .shape = .{ .light_directional = .{ .direction = .{ 0.5, 1.0, -0.25 }, .intensity = 1.5 } },
+        .shape = .{ .light_directional = .{ .direction = .{ 0.5, 1.0, -0.25 }, .intensity = 1.5, .angle = 0.09 } },
     });
 
     const prog = try enc.encode(3, gpa, &t);
@@ -261,7 +261,7 @@ test "directional light encodes direction and material" {
     const l = prog[3];
     try std.testing.expectEqual(kind.light_directional, l.kind);
     try std.testing.expectEqual(@as(u32, 4), l.material);
-    try expectVec4(.{ 1.5, 0, 0, 0 }, l.params0);
+    try expectVec4(.{ 1.5, 0, 0, 0.09 }, l.params0);
     try expectVec4(.{ 0.5, 1.0, -0.25, 0 }, l.params1);
 }
 

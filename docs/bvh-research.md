@@ -956,3 +956,89 @@ Local files:
 - `src/lbvh.zig`, `src/encode.zig`, `src/test.lbvh.zig`, `src/test.tree.zig`
 - `src/web/shader.wgsl` (`map`, `mapLinear`, `evalRange`, `shadowTint`)
 - `src/stress.zig`, `src/stress/index.js`
+- `src/shadowlab.zig`, `src/shadowlab/*`, `docs/shadow-lab.md` (feature/shadow-lab)
+
+---
+
+## 14. Radiance Cascades lab (2D)
+
+The Radiance Cascades prototype (Flatland 2D lab on branch
+feature/radiance-cascades) is documented in docs/radiance-cascades.md. Sources:
+Sannikov, *Radiance Cascades* (Raikiri/RadianceCascadesPaper, Flatland section);
+Freeman, Sannikov, Margel, *Holographic Radiance Cascades for 2D Global
+Illumination* (arXiv:2505.02041); Freeman et al., *Split Radiance Cascades*
+(arXiv:2607.20384). It is a standalone page (zig-out/cascades/) and does not
+change the app renderer or direct shadows.
+
+
+### 14.1 3D screenspace probe lab
+
+The follow-up 3D lab (screen-space probes with world-space radiance intervals,
+Sannikov's screen-space probe section; Holographic/Split RC interval merging)
+is documented in docs/radiance-cascades-3d.md. It lives in a separate page
+(zig-out/cascades3d/) and is not wired into the app renderer or lightMain.
+Default: 72x48 probes, 8x8 directions, 4 cascades, t0=1.0, 456k texels; final
+view vs 512 spp reference mean 1.72/255; GPU ~5.8 ms median at 720x480.
+
+
+### 14.2 RC3D stress harness (1k SDFs)
+
+The RC3D stress page (zig-out/rc3dstress/, src/rc3dstress*) runs the 3D
+radiance cascades passes on the existing 1k-SDF stress scene and sparse brick
+pipeline; measurements, ramp-up safety and simplifications are recorded in
+docs/radiance-cascades-3d.md. At n=32 (1024 objects) the RC passes add
+~1.2 ms (overview, ~99 fps total) and ~1.6 ms (closeup, ~68 fps total) with
+default 456k RC texels; atmosphere/bounce source is unshadowed direct.
+
+
+### 14.3 RC3D stress validation (updated)
+
+The RC3D stress page now includes 3 moving emissive orbs, optional emissive
+grid objects (?emit=N), source modes (both/emitters/lights), a progressive
+brick-space hemisphere reference with view modes and readback compare, and
+fill-raymarch counters/per-pass timings. See docs/radiance-cascades-3d.md for
+performance and validation tables (n=32 overview ~97 fps, RC ~1.3 ms; closeup
+~57-64 fps, RC ~1.7-2 ms; indirect-view compare mean 7.4-9.0/255 at 256 spp).
+
+
+### 14.4 Dim gallery + fly camera for RC3D
+
+RC3D stress adds a ?scene=dim gallery preset (layered floating clusters of the
+n x n SDF grid, dim direct lights, 10 emissive orbs) and first-person fly
+controls in the shared camera helper (option {fly:true}; orbit default
+unchanged). Dim default n=10: ~96-106 fps, GPU ~6.5-7.5 ms, RC ~1.1 ms;
+validation at 256 spp indirect: mean 3.21/255 both, 3.69 emitters-only, with
+emitters supplying ~87% of indirect linear energy. Details in
+docs/radiance-cascades-3d.md.
+
+## 15. Shadow lab (feature/shadow-lab, source variant integrated)
+
+The shadow lab isolates shadow variants from the app so they can be measured
+against a brute-force analytic area-light reference before changing
+`src/web/shader.wgsl`. It keeps the baseline half-res cone trace + sparse
+bricks (UE distance-field shadows, Brixelizer-style bricks) and compares:
+
+- pre-integration baseline (`SHADOW_SOFTNESS=4`, closest-occluder `tintFor`);
+- IQ closest-point penumbra triangulation (https://iquilezles.org/articles/rmshadows/);
+- Beer-Lambert multi-occluder tint accumulation;
+- per-light source sizes (directional half-angle, point radius) setting the
+  cone sharpness.
+
+Initial 128-spp layer-0 reference results on the `contact` and `stack` scenes:
+per-light source size is the only variant that clearly beats the baseline
+(contact mean 0.869 -> 0.350/255, RMSE 5.02 -> 2.54; stack mean 0.998 -> 0.496,
+RMSE 6.13 -> 4.10). IQ triangulation needs continuous sphere-trace spacing and
+breaks on brick jumps/capped steps; Beer accumulation does not improve these
+scenes; a shared few-pixel edge residual (max ~104-167/255) remains. Details,
+tables, perf and next steps: `docs/shadow-lab.md`.
+
+Integration done: the `source` variant now runs in `src/web/shader.wgsl` for
+the app and stress pages. `sdf.zig` light shapes store `light_point.radius` and
+`light_directional.angle`; `encode.zig` packs them into `params0.w`
+(`Instr` layout unchanged); `coneSharpness` derives per-light cone sharpness
+(clamped `[0.25, 128]`) for both half-res shadows and the full-res fallback.
+Steps (24/12), lights, hits, resolution and the tint formula are unchanged.
+App: 119.8 fps average, no console errors. Stress n=32: overview
+113.7-119.9 fps, closeup 66.4-77.7 fps, no console errors. `iq`/`beer` remain
+lab-only; edge residual diagnosis and branch sync are next.
+

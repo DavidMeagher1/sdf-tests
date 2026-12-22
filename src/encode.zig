@@ -107,10 +107,12 @@ fn record(comptime D: u8, data: sdf.SDF(D)) Instr {
             out.params0[0] = l.intensity;
             out.params0[1] = 1.0 / l.range;
             out.params0[2] = l.range;
+            out.params0[3] = l.radius;
         },
         .light_directional => |l| {
             out.kind = .light_directional;
             out.params0[0] = l.intensity;
+            out.params0[3] = l.angle;
             out.params1[0] = l.direction[0];
             out.params1[1] = l.direction[1];
             out.params1[2] = l.direction[2];

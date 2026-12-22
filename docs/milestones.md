@@ -164,3 +164,30 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   orbit, right/shift-drag to pan, wheel to zoom, WASD/QE to move, R to reset.
   Camera override feeds `tiles.build` and `bricks.build` before each update,
   so culling/shadows follow the moved view.
+
+## M6: Per-light shadow penumbra (source sizes, done)
+
+- Shadow lab (`feature/shadow-lab`, `docs/shadow-lab.md`) measured the current
+  cone shadow against a brute-force area-light analytic reference on contact
+  and translucent-stack scenes. Per-light source size (directional half-angle
+  for directional lights, radius for point lights) was the only variant that
+  clearly beat the baseline: contact mean error 0.869 -> 0.350/255, RMSE
+  5.024 -> 2.542; stack mean 0.998 -> 0.496, RMSE 6.131 -> 4.097. IQ closest-
+  point penumbra broke on sparse brick jumps/capped steps; Beer-Lambert
+  accumulation did not improve the scenes. Neither was integrated.
+- `sdf.zig` light shapes gained `light_point.radius` and
+  `light_directional.angle`; `encode.zig` stores them in the existing
+  `params0.w` slot (80-byte `Instr` unchanged). `src/web/shader.wgsl` replaces
+  global `SHADOW_SOFTNESS=4` with `coneSharpness(kind, dist, size)`:
+  directional `1/tan(clamp(angle, 0.002, 1.2))`, point
+  `dist / max(radius, 0.002)`, clamped `[0.25, 128]`. Half-res
+  `shadowFlatMain` and full-res `shadowTint` fallback share it; 24/12 steps,
+  4 lights, 6 hits, half-res upsample and full 720x480 resolution unchanged.
+- Scene source sizes: app directional 0.07 rad, point radius 0.18; stress
+  directional 0.07 rad, point radii 0.12/0.30/0.06 * `grid_scale`.
+- Measured after integration (720x480, scale 1, one visible tab): app
+  119.8 fps avg over 2.5 s (worst 9.2 ms), no console errors; stress n=32
+  overview 113.7-119.9 fps, closeup 66.4-77.7 fps, no console errors; host
+  tests 50/50 pass. Lab grid A/B remains within GPU noise (~11-12 ms closeup).
+- Open: a few edge/silhouette pixels still have high reference error
+  (max ~104-167/255), shared by all lab variants; not fixed yet.
