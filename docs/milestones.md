@@ -1,0 +1,166 @@
+# Renderer milestones
+
+Direction: smooth analytic SDF primary visibility, approximate tinted shadows,
+game-style acceleration. References: `docs/bvh-research.md`, `AGENTS.md`.
+
+## M1: Smooth primary with tile-culled analytic tracing
+
+- Keep analytic `evalScene` for exact surfaces and gradient normals.
+- Build per-frame screen-tile candidate lists on CPU from leaf AABBs and camera
+  projection (conservative projected AABB overlap).
+- Upload tile list to storage binding 4.
+- Fragment primary marching and analytic normals trace only the tile's
+  candidates. Shadows keep using the coarse baked volume (approx tinted).
+- Accept: primary surfaces smooth at 720x480, tests pass, no console errors,
+  measure app / stress n=3 / n=6.
+- Status: done. Added `src/tiles.zig` (projected AABB -> tile candidate lists,
+  binding 4), `mapTile`/`normalTile` in shader for primary marching/normals,
+  shading still uses coarse volume for tinted shadows. Host tests 46/46 pass.
+  Stress n=3 full res 720x480: ~84 fps, no console errors, smooth analytic
+  surfaces. Shadow volumes still coarse/blocky and banded (M2).
+
+## M2: Tinted soft shadow pass
+
+- Extend volume bake with material absorption/tint (or per-brick RGB sigma).
+- Cone-trace soft shadows at reduced resolution with bilinear upsample and
+  temporal accumulation; no exact per-crossing transparent shadows.
+- Accept: colored soft shadows visible, full-res target faster than M1.
+- Status: done (full-res cone trace, no separate shadow buffer needed yet).
+  `shadowTint` now cone-traces the coarse volume (`SHADOW_SOFTNESS` K=4,
+  24/12 steps, early break outside volume) and mixes the closest-occluder
+  material tint `(1-a)*mix(1,albedo,a)` with occlusion. Sphere-trace crossing
+  shadow banding/blocky patches are gone. Host tests pass.
+  Stress n=3 full res: ~118 fps. App full res: ~8 ms/frame (~120 fps cap).
+  Half-res/temporal shadow pass deferred until scene scale needs it (M3).
+
+## M3: Many SDFs / sparse bricks and LOD
+
+Status: done (full quality at 720x480, scale 1; n=8 ~80 fps).
+
+### M3a: Tile group table + embedded proxy bounds (done)
+
+- Group table + tile lists of group ids; `mapTile` prunes by AABB before
+  evaluating.
+- Result: n=6 55 -> 67 fps, n=8 32 -> 44 fps at full res.
+
+### M3b: Primary scaling / finer tiles (done)
+
+- 8x8 tiles (TILE_SIZE 8, MAX_COLS 96, MAX_ROWS 64, CAP 16); 4x4 tiles gave
+  no gain.
+- Primary compute later stages the tile's 16 candidate groups in workgroup
+  shared memory (one 8x8 workgroup == one tile), removing repeated tile/group
+  storage loads during marching and normals.
+
+### M3c: Object-only shadow volume (superseded by M3d)
+
+- Tried excluding the floor from the shadow volume bounds; produced a floor
+  AABB footprint artifact in the cone ratio, and adding a background field
+  per step cost more than it saved. Reverted. `occluderBounds` /
+  `backgroundRange` helpers remain in `encode.zig` with host tests.
+
+### M3d: Sparse bricks + static/dynamic split (done)
+
+- Brixelizer-style 8x8x8 shadow bricks: each brick stores a 9x9x9 shared-corner
+  sample grid (f32 distance + material) in an atlas (volume binding 3); only
+  cells overlapping geometry are allocated (`src/bricks.zig`, 49 host tests).
+- Static cascade = largest leaf (floor/background), baked once and cached
+  across frames; dynamic cascade = all other leaves, rebuilt every frame.
+  Both cascades can share a cell; the shader takes min(static, dynamic).
+- Brick cell maps and bake lists live in the tile buffer; ray traversal skips
+  empty brick cells by jumping to the cell boundary along the ray instead of
+  sampling dense empty space (uniform grid map + cell skip; no dense
+  whole-scene volume bake).
+- Stress n=8: 392 static bricks + 97 dynamic bricks (dense grid is 483 bricks
+  equivalent); only the 97 dynamic bricks bake per frame. n=3: 392 + 32.
+- Scene bounds/object counts grow by adding static/dynamic brick cells; the
+  per-frame bake stays proportional to dynamic surface bricks (not scene
+  bounds), with fixed atlas capacity 4096 bricks / 32768 cells.
+
+### M3e: Half-res shadow pass / LOD (done)
+
+- Claybook/UE deferred split: full-res analytic primary compute writes a
+  G-buffer (up to 6 hits: position/weight/normal/material), then a half-res
+  compute pass cone-traces every contributing light for every hit layer with
+  the full 24/12 steps, softness 4, all lights and all hits (no reduced
+  shadow budget).
+- Lighting pass samples the half-res shadow result with a depth- and
+  normal-aware bilateral upsample (UE depth-aware upsample); silhouette
+  pixels with no valid half-res neighbour fall back to the full-res cone
+  trace, so shadow edges keep full resolution quality.
+- Temporal accumulation is not enabled: the cone trace is deterministic (no
+  stochastic noise) and the test scenes move lights and objects, so screen
+  history without motion/light reprojection would ghost. Half-res depth-aware
+  upsampling already stays within ~0.5/255 mean pixel difference of the
+  previous full-res cone trace at fixed time. TAA can be added in M4 if needed.
+
+### M3 verification (full 720x480, scale 1, one visible tab)
+
+| scene | fps |
+|---|---|
+| stress n=3 (392+32 bricks) | 120 (cap) |
+| stress n=6 | ~105-115 |
+| stress n=8 (392+97 bricks) | ~80 (samples 76-94) |
+| app | ~120 cap, no console errors |
+
+- Host tests: 49/49 pass (`zig build test`).
+- No browser console errors.
+- Quality checks: shadow steps 24/12, all contributing lights cast shadows,
+  MAX_HITS 6, softness 4, full 720x480 primary and lighting. Fixed-time
+  screenshot difference vs the previous full-res cone trace: n=3 mean
+  0.11/255; n=8 sparse+half-res mean 0.51/255 (edge/brick-boundary pixels).
+
+## M4: Look and polish
+
+- Low-poly-ish feel from authoring (chunky primitives, fog, palette),
+  optional quantized/faceted material shading.
+- Texture/UV support, static mesh bake path if needed.
+- Status: pending.
+
+## M5: 1k SDFs at 60 fps + closeup stress (done)
+
+- The stress harness lives on the long-lived `stress-tests` branch, which is
+  kept synced with `main`; `main` holds the app and renderer core.
+- Stress grid extended to `n=1..32` (32x32 = 1024 objects + floor + cuts,
+  3763 instructions); objects keep full detail, spacing 1.2 above n=8 so
+  the 1k grid stays inside the 224-voxel shadow volume at target voxel 0.20.
+  `?view=close` gives a closeup of the same 1024-object scene (large objects
+  filling the screen, full analytic geometry, no low LOD).
+- Tile culling: fixed near-plane AABB clipping in `src/tiles.zig` (previously
+  any group with a corner behind the camera was added to every tile, which
+  saturated closeup tiles at 300+ candidates); `MAX_GROUPS` raised to 2048 (the
+  1025-leaf 32x32 grid no longer drops its last group); CAP raised to 48;
+  candidates ordered along the tile-center ray; primary starts at the nearest
+  tile ray-AABB entry. Overflow tiles (tested closeup/horizon views peak at 33
+  candidates, 0 overflow with CAP 48) use a full-scene BVH fallback instead of
+  dropping groups, so no blocky missing-geometry artifacts appear while moving
+  the camera.
+- Primary: `mapTileHit` fast paths for single-primitive and difference groups;
+  `normalGroupFast` analytic primitive gradients (finite-difference fallback);
+  workgroup-shared tile candidates retained. Full analytic 6-hit transparent
+  primary stays smooth at full 720x480.
+- Sparse bricks: corrected cell-range lower bound and compact per-dynamic-brick
+  leaf candidate lists (`src/bricks.zig`), static floor cascade 1458 bricks
+  cached, dynamic cascade 1249 bricks rebuilt per frame; bake ~0.9 ms at 1k.
+- Shadows: `halfPrepMain` selects per-layer surfaces once, then
+  `shadowFlatMain` runs one thread per (half pixel, hit layer) looping lights;
+  inlined sparse sampling with precomputed voxel/inverse-ray data and cell-exit
+  steps; all 24/12 steps, 4 lights, 6 hits, softness 4 unchanged. Lighting
+  computes the depth/normal half-res upsample weights once per hit and reuses
+  them for every light.
+
+Measured at full 720x480, scale 1, one visible tab, animated stress:
+
+| scene | fps |
+|---|---|
+| stress n=32 overview (1024 objects, 1458+1249 bricks) | ~102-116 |
+| stress n=32 closeup (`?view=close`, large full-detail objects) | ~61-70 |
+| stress n=8 | ~115-120 |
+| app | 120 cap |
+
+- Host tests: 50/50 pass (`zig build test`), including a 1024-object brick
+  atlas/candidate-pool test.
+- Browser console errors: none. Shadow/primary quality constants unchanged.
+- Test camera controls on both pages (`src/web/camera_controls.js`): drag to
+  orbit, right/shift-drag to pan, wheel to zoom, WASD/QE to move, R to reset.
+  Camera override feeds `tiles.build` and `bricks.build` before each update,
+  so culling/shadows follow the moved view.

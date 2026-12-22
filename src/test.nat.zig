@@ -1,0 +1,8 @@
+test {
+    _ = @import("test.sdf.zig");
+    _ = @import("test.encode.zig");
+    _ = @import("test.lbvh.zig");
+    _ = @import("test.tree.zig");
+    _ = @import("test.tiles.zig");
+    _ = @import("test.bricks.zig");
+}
