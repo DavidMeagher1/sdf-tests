@@ -158,39 +158,41 @@ second bounce opaque metals only, alpha-aware thin-shell rays):
   dielectric-bounce contact speckles do not return); mirror sphere and gold
   sphere now show nested reflected reflections.
 
-### Importance gate + half-res reflection (`4b8c293`, `17c7e60`)
+### Importance gate + reflection resolution (`4b8c293`, `17c7e60`, `6641adb`)
 
-Following `docs/reflections-perf-research.md` §3A/B, two structure changes:
+Following `docs/reflections-perf-research.md` §3A/B, structure changes:
 
 - Receiver importance gate (`REFL_IMPORTANCE_MIN = 0.012`) skips tracing for
   matte/low-F0 receivers and returns `fenv * skyRadiance(R)`; per-hit weight
   below `HIT_SHADE_MIN = 0.006` skips full direct shading.
-- `reflMain` now runs at half resolution (one ray per 2x2 block, top-left
-  receiver) into a half-size `reflBuf`; `comp.wgsl` does a receiver-aware
-  4-tap bilateral/bilinear resolve at full resolution. This is an explicit
-  product trade-off ("good enough but fast"): full-res geometry/primary/
-  shadow/RC/composite, reflection edges slightly softer.
+- Reflection pass resolution: first half-res (`17c7e60`), then accepted
+  quarter-res (`6641adb`, one ray per 4x4 block, top-left receiver) into a
+  quarter-size `reflBuf`; `comp.wgsl` does a receiver-aware 4-tap bilateral
+  resolve at full res. Explicit product trade-off ("good enough but fast",
+  user chose quarter over half and 1/8; 1/8 too blurry with little gain).
+  Geometry/primary/shadow/RC/composite stay full res; mirror detail is softer
+  than half-res.
 
-Measured (720x480, scale 1, one tab):
+Measured (720x480, scale 1, one tab; stress-tests has RC probe-irradiance
+quadrature `f0d0bc8` merged, quarter-res `0308da7`)
 
-| scene | before (bounce loop) | after gate + half-res |
+| scene | half-res (before RC quadrature) | quarter-res (`0308da7`) |
 |---|---|---|
-| gallery `/web/` | 51.2-58.7 fps, total 16.0-17.2 ms, refl 8.4-9.2 ms | 69.5-84.1 fps, total 11.2-12.4 ms, refl 3.2-3.7 ms |
-| app mirrors `?scene=mirrors` | 43.5-52.1 fps, total 20.3-22.6 ms, refl 7.1-8.5 ms | 54.0-71.0 fps, total 12.9-17.7 ms, refl 2.4-3.0 ms (rc 5.7-8.6, shadow 2.0-2.7) |
-| stress hall n=3 default | 41.4-48.1 fps, total 19.9-22.7 ms, refl 8.5-10.0 ms | 52.3-69.0 fps, total 13.8-19.1 ms, refl 2.9-3.8 ms (rc 5.1-8.1, shadow 2.4-3.0) |
-| stress hall back of room | 39.8-44.2 fps, total 22.3-25.6 ms, refl 10.9-12.1 ms | 64.5-67.6 fps, total 14.1-15.0 ms, refl 2.8-3.1 ms |
+| gallery `/web/` | 73.5-77.2 fps, total 11.7-12.9 ms, refl 3.4-3.9 ms | 76.3-98.2 fps, total 9.5-11.0 ms, refl 1.4-1.7 ms |
+| stress n=3 default mirror | 63.9-76.9 fps, total 12.5-15.0 ms, refl 3.1-3.3 ms | 64.2-84.5 fps, total 11.5-15.8 ms, refl 1.7-2.3 ms |
+| stress n=3 back of room | 67.4-70.0 fps, total 13.8-14.0 ms, refl 2.8-2.9 ms | 63.9-78.7 fps, total 12.5-13.7 ms, refl 1.4-1.6 ms |
 
-- Reflection is no longer the dominant bucket on mirror-filling views; RC
-  (~5-8 ms on mirrors/stress) and the half-res shadow pass (~2-3 ms) now
-  limit fps below the 90 fps target. Gallery is close (70-84 fps).
-- Visual check: mirrors close-up and stress hall screenshots look unchanged
-  at normal viewing scale (mirrored cube/torus/windows/orbs); half-res
-  reflection resolve keeps material/normal/position edges intact, only
-  reflection detail is slightly softer.
-- No console errors; `shaderLog` empty; 64/64 host tests pass.
-- Next levers if 90 fps is required: RC probe/fill optimizations (largest
-  bucket now), half-rate shadow resolve, world-space hit lighting cache /
-  fewer per-hit cone shadows, prefiltered probes for rough surfaces.
+- Quarter-res trade-off: mirror reflections visibly softer than half-res, but
+  acceptable; 1/8-res (experiment branch `101d4aa`, unmerged) reached gallery
+  90.7-95.8 fps / refl ~1.0 ms but reflections are blurry/blocky and stress
+  views still limited by RC/shadow.
+- Separate unmerged quality-neutral branch `feature/cone-shadow-perf`
+  (`10cce49`, brick-cell caching) measured gallery 79-88.7 fps / total
+  10.5-11.8 ms / refl 2.6-3.0, stress default 61-78.7 fps, back 67.5-72.7.
+- Visual check: gallery/stress screenshots at quarter-res acceptable; no
+  console errors; `shaderLog` empty; 64/64 host tests pass.
+- Next levers if 90 fps is required on stress mirror views: RC fill (2.6-5 ms)
+  and shadow (~2.4-3.4 ms) restructuring; proposals need approval first.
 
 ## Limitations
 

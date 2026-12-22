@@ -90,9 +90,9 @@ fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
                     let hx = min(max(u32(clamp(x0 + i32(i), 0, i32(rw2) - 1)), 0u), rw2 - 1u);
                     let hy = min(max(u32(clamp(y0 + i32(j), 0, i32(rh2) - 1)), 0u), rh2 - 1u);
                     let r = reflBuf[hx + hy * rw2].rgb;
-                    let sprx = min(hx * 4u, dims.x - 1u);
-                    let spry = min(hy * 4u, dims.y - 1u);
-                    let sp = spry * dims.x + sprx;
+                    let spx = min(hx * 4u, dims.x - 1u);
+                    let spy = min(hy * 4u, dims.y - 1u);
+                    let sp = spy * dims.x + spx;
                     var sim = 0.0;
                     if (hitCount[sp] > 0u) {
                         let sb = sp * MAX_HITS * 2u;

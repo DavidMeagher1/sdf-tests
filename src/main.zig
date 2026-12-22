@@ -66,6 +66,8 @@ var extra_orb_base = [7][3]f32{
 var point_lights = [3]sdf.Index{ 0, 0, 0 };
 var grid_scale: f32 = 1.0;
 var scene_extent: f32 = 0.0;
+var scene_mode: u32 = 0;
+var orb_total: usize = 10;
 var light_scale: f32 = LIGHT_SCALE_DEFAULT;
 var cam_override: bool = false;
 var cam_override_pos: [3]f32 = .{ 0.0, 2.35, 10.7 };
@@ -95,6 +97,10 @@ export fn _set_light_scale(scale: f32) void {
     light_scale = std.math.clamp(scale, 0.0, 4.0);
 }
 
+export fn _set_scene(mode: u32) void {
+    scene_mode = if (mode == 1) 1 else 0;
+}
+
 export fn light_scale_get() f32 {
     return light_scale;
 }
@@ -120,6 +126,11 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
     .{ .albedo = .{ 0.40, 0.62, 0.95, 0.45 }, .params = .{ 1.0, 0.16, 0.50, 1.5 } }, // 16 translucent blue metal (showcase)
     .{ .albedo = .{ 1.00, 0.35, 0.25, 0.45 }, .params = .{ 0.0, 0.60, 0.50, 1.5 }, .emission = .{ 1.00, 0.35, 0.25, 1.4 } }, // 17 translucent warm emitter (showcase)
+    .{ .albedo = .{ 0.55, 0.78, 0.90, 0.22 }, .params = .{ 0.0, 0.04, 0.90, 1.45 } }, // 18 window glass (mirror/window test)
+    .{ .albedo = .{ 0.93, 0.95, 0.98, 1.0 }, .params = .{ 1.0, 0.02, 0.50, 1.50 } }, // 19 mirror (mirror/window test)
+    .{ .albedo = .{ 0.55, 0.55, 0.58, 1.0 }, .params = .{ 0.0, 0.85, 0.30, 1.50 } }, // 20 matte room wall/floor (mirror/window test)
+    .{ .albedo = .{ 0.82, 0.84, 0.88, 1.0 }, .params = .{ 0.0, 0.90, 0.25, 1.50 }, .emission = .{ 1.00, 0.98, 0.95, 0.55 } }, // 21 studio backdrop behind camera (mirror/window test)
+    .{ .albedo = .{ 1.00, 0.92, 0.78, 1.0 } }, // 22 point light: mirror key (mirror/window test)
 };
 
 const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 };
@@ -358,6 +369,108 @@ fn buildScene() !void {
     }
 }
 
+// Window and mirror test room (?scene=mirrors): opaque room, two glass window
+// panes on each side near the camera, a large mirror panel on the back wall, a
+// mirror sphere, side mirror panels, and a cluster of colored/metallic objects
+// plus three emissive hero orbs in front of the mirror. Uses materials 18
+// (window glass), 19 (mirror), 20 (matte room) and the existing palette.
+fn buildMirrorRoom() !void {
+    scene.tree_3d = try sdf.Tree(3).init(allocator);
+    scene.tree_2d = try sdf.Tree(2).init(allocator);
+    objs = .empty;
+    scene_extent = 0.0;
+    grid_scale = 1.0;
+    orb_total = 3;
+    camera.fov = 1.2;
+
+    // Bright studio backdrop wall behind the camera (emissive material 21):
+    // mirrors and glass reflect a lit surface instead of the dark sky, and the
+    // backdrop also feeds RC bounce light. No ceiling, so the directional key
+    // still lights the open-top room.
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, -1.0, 0.5 }, .shape = .{ .orthotope = .{ .half = .{ 9.25, 1.0, 8.0 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 0.0, 4.0, -6.5 }, .shape = .{ .orthotope = .{ .half = .{ 9.25, 5.0, 0.25 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ -9.25, 4.0, 0.75 }, .shape = .{ .orthotope = .{ .half = .{ 0.25, 5.0, 7.5 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 20, .centroid = .{ 9.25, 4.0, 0.75 }, .shape = .{ .orthotope = .{ .half = .{ 0.25, 5.0, 7.5 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 21, .centroid = .{ 0.0, 4.0, 10.75 }, .shape = .{ .orthotope = .{ .half = .{ 9.25, 5.0, 0.25 } } } });
+
+    // Back mirror panel (4.6 x 2.8 half extents) and side wall mirrors.
+    try scene.tree_3d.append(allocator, .{ .material = 19, .centroid = .{ 0.0, 3.4, -6.12 }, .shape = .{ .orthotope = .{ .half = .{ 4.6, 2.8, 0.06 }, .round = 0.02 } } });
+    try scene.tree_3d.append(allocator, .{ .material = 19, .centroid = .{ -8.92, 3.2, 0.6 }, .shape = .{ .orthotope = .{ .half = .{ 0.06, 2.6, 3.4 }, .round = 0.02 } } });
+    try scene.tree_3d.append(allocator, .{ .material = 19, .centroid = .{ 8.92, 3.2, 0.6 }, .shape = .{ .orthotope = .{ .half = .{ 0.06, 2.6, 3.4 }, .round = 0.02 } } });
+
+    // Mirror sphere in front of the back mirror.
+    try scene.tree_3d.append(allocator, .{ .material = 19, .centroid = .{ 0.0, 2.35, -1.8 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.85, 0.85, 0.85 } } } });
+
+    // Window panes: floor-to-lintel glass sheets on both sides near the camera,
+    // with steel mullions/sills so they read as windows. Objects behind show
+    // through the glass; reflections are weighted by glass alpha.
+    const pane_x = [_]f32{ -5.75, -4.0, 4.0, 5.75 };
+    for (pane_x) |px| {
+        try scene.tree_3d.append(allocator, .{ .material = 18, .centroid = .{ px, 2.7, 4.6 }, .shape = .{ .orthotope = .{ .half = .{ 0.82, 1.55, 0.04 }, .round = 0.02 } } });
+    }
+    for ([_]f32{ -4.875, 4.875 }) |cx| {
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ cx, 1.08, 4.6 }, .shape = .{ .orthotope = .{ .half = .{ 2.25, 0.07, 0.09 } } } });
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ cx, 4.32, 4.6 }, .shape = .{ .orthotope = .{ .half = .{ 2.25, 0.07, 0.09 } } } });
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ cx - 0.875, 2.7, 4.6 }, .shape = .{ .orthotope = .{ .half = .{ 0.07, 1.62, 0.10 } } } });
+        try scene.tree_3d.append(allocator, .{ .material = 13, .centroid = .{ cx + 0.875, 2.7, 4.6 }, .shape = .{ .orthotope = .{ .half = .{ 0.07, 1.62, 0.10 } } } });
+    }
+
+    // Objects in front of the back mirror: translucent, metallic, glossy and
+    // window-glass spheres plus emissive hero orbs.
+    try scene.tree_3d.append(allocator, .{ .material = 0, .centroid = .{ -2.9, 1.35, -3.4 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.72, 0.72, 0.72 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 14, .centroid = .{ 2.6, 1.35, -3.8 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.66, 0.66, 0.66 } } } });
+    try scene.tree_3d.append(allocator, .{ .material = 15, .centroid = .{ 1.45, 0.72, -2.7 }, .shape = .{ .orthotope = .{ .half = .{ 0.5, 0.5, 0.5 }, .round = 0.12 } } });
+    try scene.tree_3d.append(allocator, .{ .material = 5, .centroid = .{ -1.5, 0.32, -2.4 }, .shape = .{ .toroid = .{ .major_radius = 0.58, .minor_radius = 0.24 } } });
+    try scene.tree_3d.append(allocator, .{ .material = 18, .centroid = .{ 3.9, 1.15, -1.6 }, .shape = .{ .ellipsoid = .{ .radii = .{ 0.8, 0.8, 0.8 } } } });
+
+    // Emissive hero orbs (orb_idx[0..2]); positions are animated in _update.
+    const hero_init = [3][3]f32{
+        .{ 0.35, 1.75, -0.45 },
+        .{ -0.85, 1.70, 0.35 },
+        .{ 1.05, 2.15, -0.95 },
+    };
+    const hero_mats = [_]u32{ 10, 11, 12 };
+    const hero_radii = [_]f32{ 0.42, 0.36, 0.34 };
+    var oi: usize = 0;
+    while (oi < 3) : (oi += 1) {
+        try scene.tree_3d.append(allocator, .{
+            .material = hero_mats[oi],
+            .centroid = hero_init[oi],
+            .shape = .{ .ellipsoid = .{ .radii = @splat(hero_radii[oi]) } },
+        });
+        orb_idx[oi] = @intCast(scene.tree_3d.items.items.len - 1);
+    }
+
+    try scene.tree_3d.append(allocator, .{
+        .material = 3,
+        .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 * light_scale, .angle = 0.07 } },
+    });
+    const point_mats = [_]u32{ 4, 8, 9 };
+    const point_intensity = [_]f32{ 10.0 * light_scale, 10.0 * light_scale, 6.0 * light_scale };
+    const point_range = [_]f32{ 12.0, 12.0, 10.0 };
+    const point_radius = [_]f32{ 0.12, 0.30, 0.06 };
+    var k: usize = 0;
+    while (k < 3) : (k += 1) {
+        point_lights[k] = @intCast(scene.tree_3d.items.items.len);
+        try scene.tree_3d.append(allocator, .{
+            .material = point_mats[k],
+            .centroid = .{ 2.0, 2.0, 0.0 },
+            .shape = .{ .light_point = .{ .intensity = point_intensity[k], .range = point_range[k], .radius = point_radius[k] } },
+        });
+    }
+
+    // Vanity-style point light mounted at the top of the back mirror: it sits
+    // on the mirror plane (z=-5.72, just in front of the mirror face at
+    // z=-6.06) and lights the objects in front of the mirror from the mirror
+    // side (their mirror-facing sides/top surfaces, i.e. what the mirror
+    // reflection shows), with the lamp itself reflected as a bright bulb.
+    try scene.tree_3d.append(allocator, .{
+        .material = 22,
+        .centroid = .{ 0.0, 5.65, -5.72 },
+        .shape = .{ .light_point = .{ .intensity = 60.0 * light_scale, .range = 14.0, .radius = 0.20 } },
+    });
+}
+
 fn encodeScene() !void {
     const next = try encode.encode(3, allocator, &scene.tree_3d);
     if (program.len != 0) allocator.free(program);
@@ -411,7 +524,11 @@ fn buildRcLayout() void {
 }
 
 export fn _init() void {
-    buildScene() catch |e| print("scene error: {}\n", .{e}) catch {};
+    if (scene_mode == 1) {
+        buildMirrorRoom() catch |e| print("mirror scene error: {}\n", .{e}) catch {};
+    } else {
+        buildScene() catch |e| print("scene error: {}\n", .{e}) catch {};
+    }
     encodeScene() catch |e| print("encode error: {}\n", .{e}) catch {};
     setupVolume();
     buildRcLayout();
@@ -426,6 +543,11 @@ export fn _update(time: f32) void {
         camera.tar[0] = cam_override_tar[0];
         camera.tar[1] = cam_override_tar[1];
         camera.tar[2] = cam_override_tar[2];
+    } else if (scene_mode == 1) {
+        // Window/mirror test room: close in front of the back mirror (camera
+        // position/target captured from the console via __fudum.info().camera).
+        camera.pos = .{ 0.0, 2.6998293, -3.5210733, 0.0 };
+        camera.tar = .{ 0.0, 2.6611485, -4.5203247, 0.0 };
     } else {
         // Dim gallery: start inside the edge of the floating object cloud.
         const z = @max(@as(f32, 3.5), scene_extent * 0.5 + 2.6);
@@ -464,7 +586,7 @@ export fn _update(time: f32) void {
         -0.95 + 0.35 * @cos(t * 0.5),
     };
     var k: usize = 0;
-    while (k < 7) : (k += 1) {
+    while (k + 3 < orb_total) : (k += 1) {
         const ph = @as(f32, @floatFromInt(k)) * 1.37 + 0.6;
         const ang = t * 0.32 + ph;
         const b = extra_orb_base[k];
