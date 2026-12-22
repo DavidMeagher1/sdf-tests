@@ -533,6 +533,10 @@ fn fillMain(@builtin(global_invocation_id) gid: vec3u) {
     let th = (f32(ip) + 0.5) / f32(m.pol) * PI;
     let st = sin(th);
     let dir = vec3f(st * cos(az), cos(th), st * sin(az));
+    if (ci == 0u && dot(dir, pn.xyz) <= 0.0) {
+        rc_buf[idx] = vec4f(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     let ro = pp.xyz + pn.xyz * PROBE_OFFSET;
     let res = traceIntervalBricks(ro, dir, m.t0, m.t1);
     rc_buf[idx] = vec4f(res.rgb, res.alpha);
