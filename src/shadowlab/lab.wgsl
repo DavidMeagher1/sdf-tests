@@ -577,7 +577,7 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
     let lightCount = camera.shadow_dim.z;
     if (halfW == 0u || halfH == 0u || lightCount == 0u) { return out; }
     let depth = length(pos - camera.pos.xyz);
-    let hcoord = (vec2f(pixel) + vec2f(0.5)) * 0.5;
+    let hcoord = (vec2f(pixel) + vec2f(0.5)) * 0.25;
     let f = hcoord - vec2f(0.5);
     let i0 = vec2i(floor(f));
     let fr = f - vec2f(i0);
