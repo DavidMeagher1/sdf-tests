@@ -1119,5 +1119,20 @@ GPU 10.16 ms), closeup 53.9-62.2 fps, dim 114.7-118.1 fps; `/web/` 90.4-104.4
 fps (GPU 8.52-10.03 ms); no console errors; 61/61 tests on `stress-tests`.
 Limitations: single mirror bounce, direct+emission hit source only, rough =
 sky blend, layer-0 only, ior reserved/unused, simple sky fallback, no
-temporal accumulation.
+temporal accumulation; later materials branch adds alpha scaling to bounce
+source.
+
+## 19. Material transparency + metallic/emission (`feature/material-transparency`)
+
+Design details: `docs/materials.md`. Alpha remains opacity (weight =
+trans*alpha). Primary/direct already weighted all terms; `rc.wgsl` and
+`refl.wgsl` bounce/reflection sources now multiply by opacity:
+`opacity * (emission + diffuse * shadowedDirect)`, so transparent emitters
+and metals match direct layer energy instead of feeding full-strength light
+into RC/reflections. Added gallery materials 16 (translucent blue metal) and
+17 (translucent warm emitter); `grid_mats = {0,1,5,6,7,15,13,14,16,17}`.
+Single-hit bounce approximation still applies (no shell continuation).
+Measured default app 91.9-106 fps after warmup, GPU 8.85-10.09 ms; 56/56 host
+tests; no console errors. Stress tests get a separate diverse-material
+palette on `feature/stress-material-diversity` (stress-tests branch).
 

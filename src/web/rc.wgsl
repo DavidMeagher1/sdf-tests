@@ -290,15 +290,16 @@ fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
     let matCount = arrayLength(&materials);
     let m = materials[min(mat, matCount - 1u)];
     let base = max(m.albedo.rgb, vec3f(0.0));
+    let opacity = clamp(m.albedo.a, 0.0, 1.0);
     let diffuseColor = base * (1.0 - clamp(m.params.x, 0.0, 1.0));
     let emission = max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
     var lit = vec3f(0.0);
     let count = arrayLength(&program);
-    if (count == 0u) { return emission; }
+    if (count == 0u) { return opacity * emission; }
     let hdr = program[0];
-    if (hdr.kind != K_HEADER) { return emission; }
+    if (hdr.kind != K_HEADER) { return opacity * emission; }
     let lightStart = hdr._pad.y;
-    if (lightStart > count) { return emission; }
+    if (lightStart > count) { return opacity * emission; }
     for (var i = lightStart; i < count; i++) {
         let ins = program[i];
         if (ins.kind < 9u) { continue; }
@@ -329,7 +330,7 @@ fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
     }
-    return emission + diffuseColor * lit;
+    return opacity * (emission + diffuseColor * lit);
 }
 
 struct TraceRes {

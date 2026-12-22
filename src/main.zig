@@ -118,11 +118,11 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.72, 0.75, 0.80, 1.0 }, .params = .{ 1.0, 0.28, 0.50, 1.5 } }, // 13 brushed steel (metallic)
     .{ .albedo = .{ 1.00, 0.72, 0.28, 1.0 }, .params = .{ 1.0, 0.18, 0.50, 1.5 } }, // 14 gold (metallic)
     .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
+    .{ .albedo = .{ 0.45, 0.65, 0.85, 0.35 }, .params = .{ 1.0, 0.22, 0.50, 1.5 } }, // 16 translucent blue metal
+    .{ .albedo = .{ 1.00, 0.35, 0.25, 0.40 }, .params = .{ 0.0, 0.60, 0.50, 1.5 }, .emission = .{ 1.00, 0.35, 0.25, 1.2 } }, // 17 translucent warm emitter
 };
 
-// Reflections branch: metallic examples 13/14 now placed in the gallery
-// (without reflections they would render diffuse-black).
-const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14 };
+const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 };
 
 export fn shader_ptr() [*]const u8 {
     return raymarch_shader.ptr;

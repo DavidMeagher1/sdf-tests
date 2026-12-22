@@ -300,3 +300,23 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   10.16 ms), rc3dstress closeup 53.9-62.2 fps, dim 114.7-118.1 fps; `/web/`
   final run 90.4-104.4 fps (GPU 8.52-10.03 ms, refl 1.51-1.77 ms; earlier
   feature run 106.6-120 fps). No console errors; 61/61 tests on `stress-tests`.
+
+## M11: Material transparency with metallic/emission (feature branch)
+
+- `feature/material-transparency` off `main` `94a8ae1`: alpha stays opacity
+  for all materials; added materials 16 (translucent blue metal, alpha .35,
+  metallic 1, roughness .22) and 17 (translucent warm emitter, alpha .40,
+  emission ×1.2) to the gallery (`grid_mats = {0,1,5,6,7,15,13,14,16,17}`).
+- Primary/direct shading already weighted diffuse/specular/emission and
+  composite reflections/RC diffuse by `weight = trans*alpha`; fixed bounce
+  sources in `src/web/rc.wgsl` and `src/web/refl.wgsl` to scale by opacity:
+  `opacity * (emission + diffuse*(shadowed direct))`, so transparent
+  emitters/metals do not over-feed indirect/reflected radiance. Single-hit
+  bounce approximation stays (no continuation through the shell).
+- Measured default scene after load: 91.9-106 fps, total GPU 8.85-10.09 ms
+  (reflect 1.44-1.64, RC 1.44-1.77, primary 2.16-2.42, shadow 2.36-2.69,
+  comp 0.46-0.59); warmup ramps 47→100 fps first seconds. Host tests 56/56;
+  no console errors, `shaderLog` empty; screenshot shows translucent warm
+  emitters and see-through metal objects alongside opaque metals/orbs.
+- Stress material diversity is handled on a separate `stress-tests` branch
+  (`feature/stress-material-diversity`).
