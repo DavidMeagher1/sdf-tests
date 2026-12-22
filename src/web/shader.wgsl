@@ -824,22 +824,31 @@ fn halfPrepMain(@builtin(global_invocation_id) gid: vec3u) {
         var bestPos = vec3f(0.0);
         var bestN = vec3f(0.0);
         var bestDepth = 1e9;
-        for (var sy = 0u; sy < 4u; sy++) {
-            for (var sx = 0u; sx < 4u; sx++) {
-                let px = x0 + sx;
-                let py = y0 + sy;
-                if (px >= res.x || py >= res.y) { continue; }
-                let pidx = py * res.x + px;
-                if (layer >= hitCount[pidx]) { continue; }
-                let pbase = pidx * MAX_HITS * 2u + layer * 2u;
-                let a = gbuf[pbase];
-                let b = gbuf[pbase + 1u];
-                let depth = length(a.xyz - ro);
-                if (!have || depth < bestDepth) {
-                    have = true;
-                    bestPos = a.xyz;
-                    bestN = b.xyz;
-                    bestDepth = depth;
+        // Quarter-res shadow texel representative: prefer the centered 2x2
+        // pixels (minimise foreground bleed at silhouettes), else any valid
+        // outer pixel for thin coverage.
+        for (var ring = 0u; ring < 2u && !have; ring++) {
+            let lo = select(0u, 1u, ring == 0u);
+            let hi = select(4u, 3u, ring == 0u);
+            var bestHere = 1e9;
+            for (var sy = lo; sy < hi; sy++) {
+                for (var sx = lo; sx < hi; sx++) {
+                    let px = x0 + sx;
+                    let py = y0 + sy;
+                    if (px >= res.x || py >= res.y) { continue; }
+                    let pidx = py * res.x + px;
+                    if (layer >= hitCount[pidx]) { continue; }
+                    let pbase = pidx * MAX_HITS * 2u + layer * 2u;
+                    let a = gbuf[pbase];
+                    let b = gbuf[pbase + 1u];
+                    let depth = length(a.xyz - ro);
+                    if (!have || depth < bestHere) {
+                        have = true;
+                        bestHere = depth;
+                        bestPos = a.xyz;
+                        bestN = b.xyz;
+                        bestDepth = depth;
+                    }
                 }
             }
         }
