@@ -270,8 +270,8 @@ async function initWebGPU() {
         size: Math.max(resW * resH * 16, 16),
         usage: S.STORAGE | S.COPY_DST,
     });
-    const reflW = (resW + 1) >> 1;
-    const reflH = (resH + 1) >> 1;
+    const reflW = (resW + 3) >> 2;
+    const reflH = (resH + 3) >> 2;
     const reflBuf = device.createBuffer({
         size: Math.max(reflW * reflH * 16, 16),
         usage: S.STORAGE | S.COPY_DST,

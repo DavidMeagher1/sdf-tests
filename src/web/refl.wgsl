@@ -456,18 +456,18 @@ fn envBRDFApprox(f0: vec3f, roughness: f32, nov: f32) -> vec3f {
 
 @compute @workgroup_size(8, 8, 1)
 fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
-    // Half-resolution reflection pass: one ray per 2x2 full-res pixel block,
+    // Quarter-resolution reflection pass: one ray per 4x4 full-res pixel block,
     // using the block's top-left primary G-buffer receiver. comp.wgsl resolves
     // it back to full resolution with a receiver-aware bilateral filter.
-    // Chosen as a product trade-off for fps (docs/reflections-perf-research.md).
+    // Experiment branch to compare against the half-res pass.
     let fullW = u32(camera.res.x);
     let fullH = u32(camera.res.y);
-    let rw = (fullW + 1u) / 2u;
-    let rh = (fullH + 1u) / 2u;
+    let rw = (fullW + 3u) / 4u;
+    let rh = (fullH + 3u) / 4u;
     if (gid.x >= rw || gid.y >= rh) { return; }
     let idx = gid.x + gid.y * rw;
-    let px = min(gid.x * 2u, fullW - 1u);
-    let py = min(gid.y * 2u, fullH - 1u);
+    let px = min(gid.x * 4u, fullW - 1u);
+    let py = min(gid.y * 4u, fullH - 1u);
     let pix = px + py * fullW;
     if (hitCount[pix] == 0u) {
         reflBuf[idx] = vec4f(0.0, 0.0, 0.0, 1.0);
