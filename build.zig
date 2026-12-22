@@ -87,6 +87,42 @@ pub fn build(b: *std.Build) void {
     );
     b.getInstallStep().dependOn(&install_controls_web.step);
 
+    // Stress test: standalone wasm + page, served from zig-out/stress.
+    const stress_exe = b.addExecutable(.{
+        .name = "stress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/stress.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    stress_exe.entry = .disabled;
+    stress_exe.rdynamic = true;
+    const install_stress_exe = b.addInstallFileWithDir(
+        stress_exe.getEmittedBin(),
+        .{ .custom = "stress" },
+        "stress.wasm",
+    );
+    const install_stress_html = b.addInstallFileWithDir(
+        b.path("src/stress/index.html"),
+        .{ .custom = "stress" },
+        "index.html",
+    );
+    const install_stress_js = b.addInstallFileWithDir(
+        b.path("src/stress/index.js"),
+        .{ .custom = "stress" },
+        "index.js",
+    );
+    const install_controls_stress = b.addInstallFileWithDir(
+        b.path("src/web/camera_controls.js"),
+        .{ .custom = "stress" },
+        "camera_controls.js",
+    );
+    b.getInstallStep().dependOn(&install_controls_stress.step);
+    b.getInstallStep().dependOn(&install_stress_exe.step);
+    b.getInstallStep().dependOn(&install_stress_html.step);
+    b.getInstallStep().dependOn(&install_stress_js.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.
