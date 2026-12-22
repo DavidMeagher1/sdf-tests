@@ -1,26 +1,49 @@
 // Orbit / fly test camera controls driven through the wasm camera override.
-export function createCameraControls(instance, canvas) {
+// Default mode is orbit (drag orbit, right/shift-drag pan, wheel zoom,
+// WASD/QE move target). Pass { fly: true } for first-person fly controls:
+// drag looks around, WASD/QE moves along the view/world up, Shift boosts,
+// wheel moves forward/back.
+export function createCameraControls(instance, canvas, options = {}) {
+    const fly = !!options.fly;
     let camActive = false;
     let lastFrameTime = 0;
     const keys = new Set();
     const orbit = { yaw: 0.785, pitch: 0.65, dist: 6, target: [0, 0, 0] };
+    const flyState = { yaw: 0, pitch: 0, pos: [0, 0, 0] };
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-    function initOrbitFromCamera() {
+    function readCamera() {
         const v = new DataView(instance.exports.memory.buffer, instance.exports.camera_ptr(), instance.exports.camera_len());
-        const px = v.getFloat32(16, true), py = v.getFloat32(20, true), pz = v.getFloat32(24, true);
-        const tx = v.getFloat32(32, true), ty = v.getFloat32(36, true), tz = v.getFloat32(40, true);
-        const dx = px - tx, dy = py - ty, dz = pz - tz;
+        return {
+            px: v.getFloat32(16, true), py: v.getFloat32(20, true), pz: v.getFloat32(24, true),
+            tx: v.getFloat32(32, true), ty: v.getFloat32(36, true), tz: v.getFloat32(40, true),
+        };
+    }
+
+    function initOrbitFromCamera() {
+        const c = readCamera();
+        const dx = c.px - c.tx, dy = c.py - c.ty, dz = c.pz - c.tz;
         orbit.dist = Math.max(0.05, Math.hypot(dx, dy, dz));
         orbit.pitch = Math.asin(clamp(dy / orbit.dist, -1, 1));
         orbit.yaw = Math.atan2(dx, dz);
-        orbit.target = [tx, ty, tz];
+        orbit.target = [c.tx, c.ty, c.tz];
+        let fx = c.tx - c.px, fy = c.ty - c.py, fz = c.tz - c.pz;
+        const fl = Math.hypot(fx, fy, fz) || 1;
+        fx /= fl; fy /= fl; fz /= fl;
+        flyState.pos = [c.px, c.py, c.pz];
+        flyState.yaw = Math.atan2(-fx, -fz);
+        flyState.pitch = Math.asin(clamp(-fy, -1, 1));
         camActive = true;
     }
 
     function orbitDrag(dx, dy) {
         orbit.yaw -= dx * 0.005;
         orbit.pitch = clamp(orbit.pitch + dy * 0.005, -1.45, 1.45);
+    }
+
+    function flyLook(dx, dy) {
+        flyState.yaw -= dx * 0.004;
+        flyState.pitch = clamp(flyState.pitch + dy * 0.004, -1.45, 1.45);
     }
 
     function panOrbit(dx, dy) {
@@ -38,6 +61,11 @@ export function createCameraControls(instance, canvas) {
         orbit.target[0] += -rx * dx * scale + ux * dy * scale;
         orbit.target[1] += uy * dy * scale;
         orbit.target[2] += -rz * dx * scale + uz * dy * scale;
+    }
+
+    function flyForward() {
+        const cp = Math.cos(flyState.pitch), sp = Math.sin(flyState.pitch);
+        return [-Math.sin(flyState.yaw) * cp, -sp, -Math.cos(flyState.yaw) * cp];
     }
 
     let drag = null;
@@ -59,8 +87,13 @@ export function createCameraControls(instance, canvas) {
         const dy = e.clientY - drag.y;
         drag.x = e.clientX;
         drag.y = e.clientY;
-        if (drag.pan) panOrbit(dx, dy);
-        else orbitDrag(dx, dy);
+        if (fly) {
+            flyLook(dx, dy);
+        } else if (drag.pan) {
+            panOrbit(dx, dy);
+        } else {
+            orbitDrag(dx, dy);
+        }
     });
     const endDrag = (e) => {
         if (drag && drag.id === e.pointerId) drag = null;
@@ -70,7 +103,15 @@ export function createCameraControls(instance, canvas) {
 
     canvas.addEventListener("wheel", (e) => {
         if (!camActive) initOrbitFromCamera();
-        orbit.dist = clamp(orbit.dist * Math.exp(e.deltaY * 0.001), 0.15, 120);
+        if (fly) {
+            const f = flyForward();
+            const step = -e.deltaY * 0.010;
+            flyState.pos[0] += f[0] * step;
+            flyState.pos[1] += f[1] * step;
+            flyState.pos[2] += f[2] * step;
+        } else {
+            orbit.dist = clamp(orbit.dist * Math.exp(e.deltaY * 0.001), 0.15, 120);
+        }
         e.preventDefault();
     }, { passive: false });
 
@@ -83,10 +124,10 @@ export function createCameraControls(instance, canvas) {
             instance.exports._set_camera_override(0, 0, 0, 0, 0, 0, 0);
             return;
         }
-        if ("wasdqe".includes(k)) {
+        if ("wasdqe".includes(k) || k === "shift") {
             if (!camActive) initOrbitFromCamera();
             keys.add(k);
-            e.preventDefault();
+            if (k !== "shift") e.preventDefault();
         }
     });
     window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
@@ -97,6 +138,30 @@ export function createCameraControls(instance, canvas) {
         lastFrameTime = now;
         if (!camActive) {
             instance.exports._set_camera_override(0, 0, 0, 0, 0, 0, 0);
+            return;
+        }
+        if (fly) {
+            const f = flyForward();
+            const cp = Math.cos(flyState.yaw), sp = Math.sin(flyState.yaw);
+            const rgt = [cp, 0, -sp];
+            const mv = [0, 0, 0];
+            if (keys.has("w")) { mv[0] += f[0]; mv[1] += f[1]; mv[2] += f[2]; }
+            if (keys.has("s")) { mv[0] -= f[0]; mv[1] -= f[1]; mv[2] -= f[2]; }
+            if (keys.has("d")) { mv[0] += rgt[0]; mv[2] += rgt[2]; }
+            if (keys.has("a")) { mv[0] -= rgt[0]; mv[2] -= rgt[2]; }
+            if (keys.has("e")) mv[1] += 1;
+            if (keys.has("q")) mv[1] -= 1;
+            const ml = Math.hypot(mv[0], mv[1], mv[2]);
+            if (ml > 0) {
+                const speed = 4.5 * (keys.has("shift") ? 2.5 : 1.0) * dt / ml;
+                flyState.pos[0] += mv[0] * speed;
+                flyState.pos[1] += mv[1] * speed;
+                flyState.pos[2] += mv[2] * speed;
+            }
+            instance.exports._set_camera_override(
+                1, flyState.pos[0], flyState.pos[1], flyState.pos[2],
+                flyState.pos[0] + f[0], flyState.pos[1] + f[1], flyState.pos[2] + f[2],
+            );
             return;
         }
         const sy = Math.sin(orbit.yaw), cy = Math.cos(orbit.yaw);

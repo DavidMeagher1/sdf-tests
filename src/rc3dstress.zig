@@ -46,8 +46,15 @@ var scene: sdf.Scene = undefined;
 var program: []encode.Instr = &.{};
 var objs: std.ArrayList(Obj) = .empty;
 var point_lights = [3]sdf.Index{ 0, 0, 0 };
-var orb_idx = [3]sdf.Index{ 0, 0, 0 };
+var orb_idx = [10]sdf.Index{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+var orb_total: usize = 3;
+var extra_orb_base = [7][3]f32{
+    .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 },
+};
 var emit_count: u32 = 0;
+var scene_mode: u32 = 0;
+var light_scale: f32 = 1.0;
+var scene_extent: f32 = 0.0;
 var grid_scale: f32 = 1.0;
 var closeup: bool = false;
 var cam_override: bool = false;
@@ -115,6 +122,14 @@ export fn _set_rc(w0: u32, h0: u32, az0: u32, pol0: u32, levels: u32, t0: f32) v
 
 export fn _set_emit(count: u32) void {
     emit_count = @min(count, 64);
+}
+
+export fn _set_scene(mode: u32) void {
+    scene_mode = if (mode == 1) 1 else 0;
+}
+
+export fn _set_light_scale(scale: f32) void {
+    light_scale = @max(0.0, @min(scale, 4.0));
 }
 
 fn buildRcLayout() void {
@@ -254,13 +269,18 @@ fn build(grid: u32) !void {
     const n = std.math.clamp(grid, 1, 32);
     grid_n = n;
     const nf: f32 = @floatFromInt(n);
-    const spacing: f32 = if (n <= 8)
+    const dim = scene_mode == 1;
+    const spacing: f32 = if (dim)
+        1.8
+    else if (n <= 8)
         (if (n > 1) @min(1.7, 8.0 / (nf - 1.0)) else 1.7)
     else
         1.2;
     const extent = (nf - 1.0) * spacing;
+    scene_extent = extent;
     grid_scale = @max(1.0, extent / 8.0);
-    const floor_half = @max(10.0, extent * 0.5 + 2.0);
+    const margin: f32 = if (dim) 3.0 else 2.0;
+    const floor_half = @max(@as(f32, 10.0), extent * 0.5 + margin);
 
     try scene.tree_3d.append(allocator, .{
         .material = 2,
@@ -285,7 +305,10 @@ fn build(grid: u32) !void {
                 2 => 0.45,
                 else => 0.55,
             };
-            const base = [3]f32{ x, -0.5 + rest_h, z };
+            // Dim gallery: objects float in layered 3D clusters above the
+            // floor so the fly camera can weave through them.
+            const lift: f32 = if (dim) 2.6 * (0.5 + 0.5 * @sin(fi * 1.9 + fj * 2.7)) else 0.0;
+            const base = [3]f32{ x, -0.5 + rest_h + lift, z };
 
             const node: sdf.SDF(3) = switch (kind) {
                 0 => .{ .material = mat, .centroid = base, .shape = .{ .ellipsoid = .{ .radii = @splat(0.45) } } },
@@ -321,16 +344,37 @@ fn build(grid: u32) !void {
         }
     }
 
-    // Three moving emissive orbs (warm / cyan / green), like the 3D RC lab.
-    const orb_mats = [_]u32{ 10, 11, 12 };
-    const orb_radii = [_]f32{ 0.46, 0.40, 0.36 };
-    const orb_init = [3][3]f32{
+    // Emissive orbs: 3 moving hero orbs (warm / cyan / green) above the
+    // centre, plus 7 more scattered emitters in the dim gallery scene.
+    const orb_mats = [_]u32{ 10, 11, 12, 10, 11, 12, 10, 11, 12, 10 };
+    const orb_radii = [_]f32{ 0.46, 0.40, 0.36, 0.36, 0.38, 0.34, 0.38, 0.32, 0.35, 0.33 };
+    var orb_init = [10][3]f32{
         .{ 0.35, 1.75, -0.45 },
         .{ -0.85, 1.70, 0.35 },
         .{ 1.05, 2.15, -0.95 },
+        .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 },
     };
+    orb_total = if (dim) 10 else 3;
+    if (dim) {
+        const he = @max(extent * 0.5, 1.5);
+        const extra_frac = [7][3]f32{
+            .{ -0.62, -0.55, 1.45 },
+            .{ 0.60, -0.50, 1.95 },
+            .{ -0.42, 0.58, 2.15 },
+            .{ 0.64, 0.48, 1.55 },
+            .{ -0.05, -0.72, 2.35 },
+            .{ 0.18, 0.74, 1.30 },
+            .{ -0.72, 0.08, 2.55 },
+        };
+        var k: usize = 0;
+        while (k < 7) : (k += 1) {
+            const p = [3]f32{ extra_frac[k][0] * he, extra_frac[k][2], extra_frac[k][1] * he };
+            extra_orb_base[k] = p;
+            orb_init[3 + k] = p;
+        }
+    }
     var oi: usize = 0;
-    while (oi < 3) : (oi += 1) {
+    while (oi < orb_total) : (oi += 1) {
         try scene.tree_3d.append(allocator, .{
             .material = orb_mats[oi],
             .centroid = orb_init[oi],
@@ -341,12 +385,12 @@ fn build(grid: u32) !void {
 
     try scene.tree_3d.append(allocator, .{
         .material = 3,
-        .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 } },
+        .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 * light_scale } },
     });
 
     const point_mats = [_]u32{ 4, 8, 9 };
     const s2 = grid_scale * grid_scale;
-    const point_intensity = [_]f32{ 10.0 * s2, 10.0 * s2, 6.0 * s2 };
+    const point_intensity = [_]f32{ 10.0 * s2 * light_scale, 10.0 * s2 * light_scale, 6.0 * s2 * light_scale };
     const point_range = [_]f32{ 9.0 * grid_scale, 9.0 * grid_scale, 7.0 * grid_scale };
     var k: usize = 0;
     while (k < 3) : (k += 1) {
@@ -406,6 +450,15 @@ fn applyDefaultCamera(time: f32) void {
         camera.tar[0] = cam_override_tar[0];
         camera.tar[1] = cam_override_tar[1];
         camera.tar[2] = cam_override_tar[2];
+    } else if (scene_mode == 1) {
+        // Dim gallery: start inside the edge of the floating object cloud.
+        const z: f32 = if (closeup) 4.2 else @max(@as(f32, 3.5), scene_extent * 0.5 + 2.6);
+        camera.pos[0] = 0.0;
+        camera.pos[1] = if (closeup) 1.9 else 2.35;
+        camera.pos[2] = z;
+        camera.tar[0] = 0.0;
+        camera.tar[1] = 1.15;
+        camera.tar[2] = 0.0;
     } else if (closeup) {
         camera.pos[0] = 0.0;
         camera.pos[1] = 4.0;
@@ -458,6 +511,19 @@ export fn _update(time: f32) void {
         2.15 + 0.25 * @cos(t * 0.6),
         -0.95 + 0.35 * @cos(t * 0.5),
     };
+    if (orb_total > 3) {
+        var k: usize = 0;
+        while (k < orb_total - 3) : (k += 1) {
+            const ph = @as(f32, @floatFromInt(k)) * 1.37 + 0.6;
+            const ang = t * 0.32 + ph;
+            const b = extra_orb_base[k];
+            scene.tree_3d.items.items[orb_idx[3 + k]].data.centroid = .{
+                b[0] + 0.38 * @cos(ang),
+                b[1] + 0.20 * @sin(ang * 1.3 + 0.4),
+                b[2] + 0.38 * @sin(ang),
+            };
+        }
+    }
 
     scene.tree_3d.items.items[point_lights[0]].data.centroid = .{
         2.5 * grid_scale * @cos(t * 0.9),

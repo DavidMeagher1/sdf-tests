@@ -999,3 +999,14 @@ fill-raymarch counters/per-pass timings. See docs/radiance-cascades-3d.md for
 performance and validation tables (n=32 overview ~97 fps, RC ~1.3 ms; closeup
 ~57-64 fps, RC ~1.7-2 ms; indirect-view compare mean 7.4-9.0/255 at 256 spp).
 
+
+### 14.4 Dim gallery + fly camera for RC3D
+
+RC3D stress adds a ?scene=dim gallery preset (layered floating clusters of the
+n x n SDF grid, dim direct lights, 10 emissive orbs) and first-person fly
+controls in the shared camera helper (option {fly:true}; orbit default
+unchanged). Dim default n=10: ~96-106 fps, GPU ~6.5-7.5 ms, RC ~1.1 ms;
+validation at 256 spp indirect: mean 3.21/255 both, 3.69 emitters-only, with
+emitters supplying ~87% of indirect linear energy. Details in
+docs/radiance-cascades-3d.md.
+

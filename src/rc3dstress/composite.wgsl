@@ -54,5 +54,8 @@ fn compMain(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     } else if (vmode == 5u) {
         c = abs(ind - refInd) * 8.0;
     }
-    return vec4f(max(c, vec3f(0.0)), 1.0);
+    var outc = max(c, vec3f(0.0));
+    outc = vec3f(1.0) - exp(-outc);
+    outc = pow(outc, vec3f(1.0 / 2.2));
+    return vec4f(outc, 1.0);
 }

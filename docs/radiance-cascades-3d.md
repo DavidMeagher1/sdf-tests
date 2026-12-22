@@ -224,6 +224,33 @@ result terms.
   radiance = lights + emission (both, default), emission only, or lights only.
   This isolates emitter-driven GI from the 4-light bounce.
 
+### Scene presets: grid and dim gallery, fly camera
+
+- Default `scene=grid` is the stress grid described below (unchanged
+  behaviour, aside from display tonemap/gamma in the composite).
+- `?scene=dim` builds a dimly lit gallery with the same `n x n` object count
+  (default `n=10` = 100 objects, `?n=` up to 32): objects are lifted into
+  layered 3D clusters (`y` offset wave 0..2.6) above a larger floor, direct
+  lights are scaled by `?lights=` (default `0.06` vs 1.0 for grid), and 10
+  emissive orbs (3 hero orbs + 7 drifting orbs scattered through the volume)
+  provide most of the lighting via RC indirect. Default camera starts inside
+  the object cloud edge looking across it. `emit=N` works here too.
+- `rc3dstress` uses the shared camera controls in a new first-person **fly**
+  mode (`src/web/camera_controls.js` option `{ fly: true }`): drag looks,
+  `WASD` flies along the view direction, `Q/E` moves down/up, `Shift` is 2.5x
+  speed, wheel moves forward/back, `R` resets to the preset camera. Existing
+  app/stress pages still use the default orbit controls unchanged.
+- Composite output applies a display transform (`1 - exp(-c)`, gamma 2.2) so
+  the dim scene is readable; validation compare still uses the raw linear
+  buffers with its own exposure 1.6 display transform.
+- Measured dim gallery at default `n=10` (100 objects, 450+363 bricks,
+  volume 117x35x117): ~96-106 fps while flying, GPU ~6.5-7.5 ms (RC ~1.05-1.18
+  ms: fill 0.33-0.39, merge 0.13, irr 0.13, resolve 0.46-0.52). Validation at
+  frozen t=1.0, 256 spp indirect view: both-sources mean 3.21 / RMSE 6.84 /
+  linear mean 0.0015; emitters-only mean 3.69 / RMSE 8.03 / linear mean 0.0013
+  (counters 217,984 fill rays, 100,260 hits, 744 emitter hits, 2460 active
+  probes). Emitters account for ~87% of the linear indirect energy there.
+
 ### RC wiring
 
 - `rc.wgsl` reads the existing camera uniform, program, materials, volume
@@ -338,6 +365,8 @@ is on raw radiance.
 | n=32 | closeup | emitters | 32 | 7.91 | 12.53 | 244.2 | 0.0024 | 344128 / 196906 / 1950 / 3836 |
 | n=32 | overview | both | 0, az16xpol8 | 7.26 | 15.37 | 157.6 | 0.0080 | 370176 / 210949 / 129 / 2070 |
 | n=32 | closeup | both | 0, az16xpol8 | 8.65 | 14.02 | 149.2 | 0.0125 | 688256 / 394029 / 3237 / 3836 |
+| dim n=10 | overview | both | 0 | 3.21 | 6.84 | 214.7 | 0.0015 | 217984 / 100260 / 744 / 2460 |
+| dim n=10 | overview | emitters | 0 | 3.69 | 8.03 | 239.7 | 0.0013 | 217984 / 100260 / 744 / 2460 |
 
 Notes on the numbers:
 

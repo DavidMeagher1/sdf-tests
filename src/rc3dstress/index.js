@@ -14,10 +14,16 @@ const statsEl = document.getElementById("stats");
 
 const params = new URLSearchParams(location.search);
 const rampMode = params.get("ramp") === "1";
+const sceneParam = params.get("scene") === "dim" ? 1 : 0;
+const sceneName = sceneParam === 1 ? "dim" : "grid";
 const nParam = parseInt(params.get("n") ?? "", 10);
-const nMax = Math.max(1, Math.min(32, Number.isFinite(nParam) && nParam > 0 ? nParam : (rampMode ? 32 : 3)));
+const nMax = Math.max(1, Math.min(32, Number.isFinite(nParam) && nParam > 0 ? nParam : (rampMode ? 32 : (sceneParam === 1 ? 10 : 3))));
 const scale = Math.max(0.25, Math.min(1, parseFloat(params.get("scale") ?? "1") || 1));
 const closeup = params.get("view") === "close";
+const lightsRaw = params.get("lights");
+const lightScale = lightsRaw !== null
+    ? Math.max(0, Math.min(4, Number.isFinite(parseFloat(lightsRaw)) ? parseFloat(lightsRaw) : 0))
+    : (sceneParam === 1 ? 0.06 : 1.0);
 const rcParams = {
     w0: Math.max(8, Math.min(180, parseInt(params.get("w0") ?? "72", 10) || 72)),
     h0: Math.max(6, Math.min(120, parseInt(params.get("h0") ?? "48", 10) || 48)),
@@ -73,6 +79,8 @@ instance.exports._set_closeup(closeup ? 1 : 0);
 instance.exports._set_scale(scale);
 instance.exports._set_rc(rcParams.w0, rcParams.h0, rcParams.az0, rcParams.pol0, rcParams.levels, rcParams.t0);
 instance.exports._set_emit(emitCount);
+instance.exports._set_scene(sceneParam);
+instance.exports._set_light_scale(lightScale);
 // Build once before device setup so tile_bytes()/camera dimensions are valid
 // when buffers are created (same order as the current stress page).
 instance.exports._init(state.n);
@@ -266,7 +274,7 @@ async function initWebGPU() {
 
     // First scene init now that device resources exist.
     initScene(state.n);
-    cameraControls = createCameraControls(instance, canvas);
+    cameraControls = createCameraControls(instance, canvas, { fly: true });
     canvas.width = resW;
     canvas.height = resH;
     resLabel = `${resW}x${resH}`;
@@ -319,6 +327,15 @@ async function initWebGPU() {
             resH,
             scale,
             closeup,
+            scene: sceneName,
+            lightScale,
+            camera: (() => {
+                const cv = new DataView(instance.exports.memory.buffer, instance.exports.camera_ptr(), instance.exports.camera_len());
+                return {
+                    pos: [cv.getFloat32(16, true), cv.getFloat32(20, true), cv.getFloat32(24, true)],
+                    tar: [cv.getFloat32(32, true), cv.getFloat32(36, true), cv.getFloat32(40, true)],
+                };
+            })(),
         }),
         setN: (n) => { if (!ramp.active) initScene(Math.max(1, Math.min(32, n | 0))); },
         setView,
@@ -795,8 +812,8 @@ function frame(now) {
         const fps = (statsFrames * 1000 / (now - statsStart)).toFixed(1);
         const instrCount = instance.exports.program_bytes() / 80;
         const viewName = VIEW_NAMES[effView];
-        let txt = `${shaderLog}${fps} fps  ${resLabel} scale ${scale}  grid ${state.n}x${state.n}${closeup ? " closeup" : ""}  ${instrCount} instr  ${staticCount}+${dynamicCount} bricks  volume ${volDim.join("x")}\n`;
-        txt += `RC ${state.rcEnabled ? "on" : "off"}  view=${viewName}  ${state.paused ? "paused" : "playing"} t=${state.simTime.toFixed(2)}  src=${SOURCE_NAMES[state.sourceMode]}  emitGrid=${emitCount}  ${rcParams.levels} cascades  ${totalTexels} texels  ${totalProbes} probes  t0=${rcParams.t0}\n`;
+        let txt = `${shaderLog}${fps} fps  ${resLabel} scale ${scale}  scene=${sceneName}  grid ${state.n}x${state.n}${closeup ? " closeup" : ""}  ${instrCount} instr  ${staticCount}+${dynamicCount} bricks  volume ${volDim.join("x")}\n`;
+        txt += `RC ${state.rcEnabled ? "on" : "off"}  view=${viewName}  ${state.paused ? "paused" : "playing"} t=${state.simTime.toFixed(2)}  src=${SOURCE_NAMES[state.sourceMode]}  lights=${lightScale.toFixed(2)}  emitGrid=${emitCount}  ${rcParams.levels} cascades  ${totalTexels} texels  ${totalProbes} probes  t0=${rcParams.t0}\n`;
         if (gpuMs) {
             txt += `GPU ${gpuMs.total.toFixed(2)} ms: bake ${gpuMs.bake.toFixed(2)}, primary ${gpuMs.primary.toFixed(2)}, rc ${gpuMs.rc.toFixed(2)} [prep ${gpuMs.prep.toFixed(2)} fill ${gpuMs.fill.toFixed(2)} merge ${gpuMs.merge.toFixed(2)} irr ${gpuMs.irr.toFixed(2)} res ${gpuMs.resolve.toFixed(2)}], shadow ${gpuMs.shadow.toFixed(2)}, scene ${gpuMs.scene.toFixed(2)}, comp ${gpuMs.comp.toFixed(2)}`;
             if (gpuMs.ref > 0) txt += `, ref ${gpuMs.ref.toFixed(2)}`;
