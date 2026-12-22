@@ -266,7 +266,7 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
 - Docs `docs/materials.md`; reflections branch `feature/reflections` created
   off `main` (same base, no commits yet) to consume material params next.
 
-## M10: Reflections (feature branch, not merged)
+## M10: Reflections (done, merged to main)
 
 - `feature/reflections` off `main` `3cd10f8` (materials included):
   `src/web/refl.wgsl` compute pass traces one full-res mirror reflection ray
@@ -289,4 +289,14 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   blend (no multi-ray glossy/prefiltered env), hit source direct+emission
   only (no indirect/reflected reflections), layer-0 only, ior unused, sky
   gradient fallback, no temporal accumulation.
-- **Not merged to `main`** per user instruction; `stress-tests` untouched.
+- Merged to `main` (`0afbfcc`) after user approval; synced into `stress-tests`
+  (`539395c`). Stress testing then found a PBR direct-shading regression in the
+  32x32 closeup (24 fps vs ~66-75); a math-equivalent optimization
+  (`39a02a1`, folded Smith-Schlick visibility divide, precomputed
+  alpha/a2/k, multiply-based Fresnel, simplified GGX) restored closeup to
+  58-72 fps (first run 67.9-72.5). Stress results on `stress-tests`:
+  `/stress/?n=32` 94.6-108.7 fps, closeup 58.2-72.5 fps, n=8 101.9-112.6;
+  rc3dstress ramp to n=32 completed (avg 94.9 fps, worst 14.3 ms, GPU
+  10.16 ms), rc3dstress closeup 53.9-62.2 fps, dim 114.7-118.1 fps; `/web/`
+  final run 90.4-104.4 fps (GPU 8.52-10.03 ms, refl 1.51-1.77 ms; earlier
+  feature run 106.6-120 fps). No console errors; 61/61 tests on `stress-tests`.
