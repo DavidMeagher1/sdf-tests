@@ -1006,24 +1006,14 @@ fn materialEmission(m: Material) -> vec3f {
 }
 
 fn fresnelSchlick(cosT: f32, f0: vec3f) -> vec3f {
-    return f0 + (vec3f(1.0) - f0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    let x = clamp(1.0 - cosT, 0.0, 1.0);
+    let x2 = x * x;
+    return f0 + (vec3f(1.0) - f0) * (x2 * x2 * x);
 }
 
-fn distributionGGX(ndh: f32, roughness: f32) -> f32 {
-    let a = roughness * roughness;
-    let a2 = a * a;
+fn distributionGGX(ndh: f32, a2: f32) -> f32 {
     let d = ndh * ndh * (a2 - 1.0) + 1.0;
     return a2 / max(PI * d * d, 1e-6);
-}
-
-fn geometrySchlickGGX(ndx: f32, roughness: f32) -> f32 {
-    let r = roughness + 1.0;
-    let k = (r * r) / 8.0;
-    return ndx / max(ndx * (1.0 - k) + k, 1e-6);
-}
-
-fn geometrySmith(ndv: f32, ndl: f32, roughness: f32) -> f32 {
-    return geometrySchlickGGX(ndv, roughness) * geometrySchlickGGX(ndl, roughness);
 }
 
 // Direct shading for a material (docs/materials.md): Lambert diffuse on
@@ -1039,6 +1029,10 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, m: M
     let diffuseColor = base * (1.0 - metallic);
     let f0 = mix(vec3f(0.16 * specular * specular), base, metallic);
     let emission = materialEmission(m);
+    let alpha = roughness * roughness;
+    let a2 = alpha * alpha;
+    let rk = roughness + 1.0;
+    let k = (rk * rk) / 8.0;
 
     var lit = vec3f(0.12);
     var spec = vec3f(0.0);
@@ -1101,11 +1095,12 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, m: M
         let H = normalize(V + l);
         let ndh = max(dot(n, H), 0.0);
         let vdh = max(dot(V, H), 0.0);
-        let D = distributionGGX(ndh, roughness);
-        let G = geometrySmith(ndv, ndl, roughness);
+        let D = distributionGGX(ndh, a2);
         let F = fresnelSchlick(vdh, f0);
-        let specBRDF = D * G * F / max(4.0 * ndv * ndl, 1e-4);
-        spec += color * weight * specBRDF * tint;
+        // Smith-Schlick visibility folded into one divide:
+        // G1(ndv) G1(ndl) / (4 ndv ndl) = 0.25 / ((ndv(1-k)+k)(ndl(1-k)+k)).
+        let vis = 0.25 / max((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k), 1e-6);
+        spec += color * weight * (D * F * vis) * tint;
     }
 
     return diffuseColor * lit + spec + emission;
