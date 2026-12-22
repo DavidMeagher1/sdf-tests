@@ -218,3 +218,25 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   55/55 pass; no console errors at default, `?rc=0`, custom RC params and
   `?scale=0.5`. Shadowed bounce source not yet validated against an
   independent brute-force reference; edge residual remains open.
+
+## M8: Dim gallery main scene with fly controls (done, feature branch)
+
+- `src/main.zig`: main scene replaced with the dim gallery preset (10x10 grid,
+  spacing 1.8, 100 floating objects with layered lift, cuts, bobbing; 4 moving
+  direct lights; floor). Non-emissive materials 5/6/7 (purple/green/yellow)
+  and point-light colors 8/9 added; emissive materials and orbs are omitted
+  (materials feature branch later). Volume target 0.20 to match the dim preset.
+- Default direct light scale `0.25` (old dim stress used 0.06), URL
+  `?lights=` override and `_set_light_scale` export. Without emitters the
+  gallery is darker than the RC3D dim stress preset; `?lights=` lifts direct
+  and RC input together.
+- App uses the dim gallery fly controls (`createCameraControls(..., {fly:true})`):
+  drag look, WASD/QE fly, Shift fast, wheel forward/back, R reset; help text
+  updated. Default camera starts inside the cloud at `(0, 2.35, 10.7)` looking
+  at `(0, 1.15, 0)`.
+- Measured (720x480, scale 1, one tab, default `?lights=0.25`, RC on):
+  110.9-114.1 fps, total GPU 8.00-8.45 ms (bake 0.07-0.13, primary 1.84-2.23,
+  rc 1.90-2.23 [fill 1.11-1.57], shadow 2.75-2.88, scene 0.85-0.98, comp
+  0.39-0.46). RC off (`?rc=0`): ~120 fps, ~6.03 ms. Host tests 55/55; no
+  console errors; fly W movement and R reset verified. Edge-pixel work
+  deferred to a separate feature branch.

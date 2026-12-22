@@ -401,11 +401,11 @@ Notes on the numbers:
 No browser console errors at any ramp step or validation run for overview or
 closeup. Host tests remain 60/60 (`zig build test`).
 
-## App integration (feature/rc-integration, off `main`)
+## App integration (merged to `main`; dim gallery main scene)
 
-The app renderer now runs the 3D screen-space probe RC as an indirect/ambient
-addition. Existing primary visibility, 6-hit G-buffer and tinted direct
-shadows are unchanged.
+The app renderer runs the 3D screen-space probe RC as an indirect/ambient
+addition on the dim gallery main scene. Existing primary visibility, 6-hit
+G-buffer and tinted direct shadows are unchanged.
 
 Files:
 
@@ -421,16 +421,20 @@ Files:
   linear output 0-1 (no tone mapping). Deeper translucent layers keep direct
   shading only.
 - `src/web/index.js`: RC buffers/pipelines, composite pass, `?rc=0` A/B
-  switch, RC config URL overrides (`w0,h0,az0,pol0,levels,t0`), optional
-  timestamp queries, and `window.__fudum.info()` (fps, GPU pass timings, RC
-  totals/meta). App bind-group layout 0..8 is unchanged; the offscreen
-  composite path was chosen over adding a 9th storage binding to `lightMain`
-  (WebGPU default limit is 8 storage buffers per stage) and over touching
-  shared stress shader layouts.
-- `src/main.zig`: RC config/layout (`src/rc3d.zig`), `_set_rc`, RC meta and
-  totals exports, `buildRcLayout()` in `_init`. `src/test.rc3d.zig` added to
-  `src/test.nat.zig`. `src/web/camera_controls.js` carries the optional
-  `{fly:true}` mode (app uses the default orbit controls).
+  switch, `?lights=` direct light scale (default 0.25), RC config URL
+  overrides (`w0,h0,az0,pol0,levels,t0`), optional timestamp queries, and
+  `window.__fudum.info()` (fps, GPU pass timings, RC totals/meta). App
+  bind-group layout 0..8 is unchanged; the offscreen composite path was chosen
+  over adding a 9th storage binding to `lightMain` (WebGPU default limit is 8
+  storage buffers per stage) and over touching shared stress shader layouts.
+- `src/main.zig`: dim gallery main scene (10x10 floating grid, 100 objects +
+  floor, moving cuts, 4 moving direct lights, default light scale 0.25,
+  `_set_light_scale` export, fly camera start inside the cloud), RC
+  config/layout (`src/rc3d.zig`), `_set_rc`, RC meta and totals exports,
+  `buildRcLayout()` in `_init`. `src/test.rc3d.zig` added to
+  `src/test.nat.zig`. `src/web/camera_controls.js` supplies `{fly:true}`
+  controls; the app uses fly mode (drag look, WASD/QE fly, Shift fast, wheel
+  forward/back, R reset).
 
 Quality decisions:
 
@@ -444,25 +448,40 @@ Quality decisions:
   first hit only.
 - **Transport simplification:** RC treats the first brick-field hit as an
   opaque diffuse bounce with `albedo * shadowed direct`; alpha/thin-shell
-  layering remains in the direct pass. No emitters in the app scene yet, no
-  multi-bounce, no temporal accumulation.
+  layering remains in the direct pass. No emissive materials / emission in
+  the app yet (materials feature branch later), so the dim gallery gets RC
+  indirect only from its 4 direct lights; no multi-bounce, no temporal
+  accumulation.
 
-Measured on the app scene (720x480, scale 1, one visible tab, GPU timestamps):
+Measured on the dim gallery app scene (n=10, 100 objects + floor,
+`?lights=0.25`, 720x480, scale 1, one visible tab, GPU timestamps):
 
-| state | fps | total GPU ms | rc ms (fill) | composite ms |
-|---|---:|---:|---:|---:|
-| RC on (default) | 120 (cap) | 6.62-7.08 | 1.57-1.84 (0.72-0.92) | 0.52-0.59 |
-| RC off (`?rc=0`) | 120 (cap) | 4.52-6.09 | 0 | ~0.07 |
+| state | fps | total GPU ms | rc ms (fill) | shadow ms | composite ms |
+|---|---:|---:|---:|---:|---:|
+| RC on (default) | 110.9-114.1 | 8.00-8.45 | 1.90-2.23 (1.11-1.57) | 2.75-2.88 | 0.39-0.46 |
+| RC off (`?rc=0`) | ~120 | ~6.03 | 0 | 2.56 | 0 |
+
+Earlier single-sphere app scene for reference: 120 fps cap, total GPU
+6.62-7.08 ms with RC (rc 1.57-1.84 ms). The dim gallery costs more in primary
+(100 objects) and shadow (4 lights) and raises fill cost slightly because
+bounce-hit light is shadowed for 4 lights.
 
 Other checks: host tests 55/55 pass; no browser console errors at default,
-`?rc=0`, non-default RC params (`?w0=36&h0=24&levels=2&t0=0.5`) and
-`?scale=0.5`; the indirect difference is subtle in the small app scene (linear
-output, ambient 0.12 kept on top). The RC3D stress harness and labs remain on
-`stress-tests` and are unaffected by app shader-layout changes because
-`lightMain` and its bind group layout are unchanged.
+`?lights=0.15/0.25/0.35`, `?rc=0`, non-default RC params
+(`?w0=36&h0=24&levels=2&t0=0.5`) and `?scale=0.5`; fly movement (W) and reset
+(R) verified in browser. Without emissive orbs the scene is darker and more
+moody than the RC3D dim stress gallery (which got ~87% of its indirect from
+emissive orbs); direct `?lights=` lifts the whole scene including RC input.
+The RC3D stress harness and labs remain on `stress-tests` and are unaffected
+because `lightMain` and its bind group layout are unchanged.
 
 ## Not done / next steps
 
+- Emissive materials / material emission are not in the app yet; the dim
+  gallery omits the 10 emissive orbs. A materials feature branch will add
+  emission (glow + RC emitter source) and revisit the scene/light balance.
+- Edge-pixel residual from the shadow lab (max ~104-167/255) is deferred to a
+  separate feature branch.
 - Indirect is layer-0 only and single bounce; multi-layer translucent indirect
   needs shell-aware transport (current RC bounce is albedo-only).
 - Shadowed bounce source is implemented in the app shader but not yet
@@ -470,10 +489,11 @@ output, ambient 0.12 kept on top). The RC3D stress harness and labs remain on
 - Single diffuse bounce; no multi-bounce, no specular, no temporal
   reprojection (Split RC style) and no probe relocation / checkerboard
   classification.
-- Cost in the app is ~1.6-1.8 ms for RC at 456k texels plus ~0.5 ms
-  composite; further levers: in-cascade interval extension, caching static
-  probes, temporal reuse, and cheaper bounce-hit shadowing (currently 24-step
-  cone per hit ray).
+- Cost in the app dim gallery is ~1.9-2.2 ms for RC at 456k texels plus
+  ~0.4-0.5 ms composite, ~8.0-8.45 ms total GPU (111-114 fps); further levers:
+  in-cascade interval extension, caching static probes, temporal reuse, and
+  cheaper bounce-hit shadowing (currently 24-step cone per hit ray for 4
+  lights).
 - Direction parametrization and probe filtering (octahedral map, better
   hemisphere quadrature, per-pixel normal correction) remain the main quality
   levers.
