@@ -1,0 +1,443 @@
+// Specular reflection pass for G-buffer layer 0.
+//
+// Technique references:
+// - GGX / Schlick-Fresnel environment BRDF approximation (Karis, UE4 mobile
+//   environment BRDF) using the material params from docs/materials.md.
+// - Sparse-brick radiance interval tracer from the RC3D work (Sannikov,
+//   "Radiance Cascades"; Brixelizer-style 8^3 bricks): one mirror reflection
+//   ray per pixel, hit source radiance = emission + shadowed direct diffuse
+//   (same cone shadow test and per-light source sizes as direct shadows).
+// - Roughness is a first-pass approximation: the traced radiance is blended
+//   toward the sky/environment radiance in the reflection direction by
+//   roughness^2; there is no multi-ray glossy lobe or temporal accumulation
+//   yet. Misses return sky radiance. Secondary reflected/indirect radiance at
+//   the hit is not included (single mirror bounce).
+
+const PI: f32 = 3.14159265359;
+const TAU: f32 = 6.28318530718;
+const EMPTY: f32 = 1e9;
+const MAX_HITS: u32 = 6u;
+const BOUNCE_SHADOW_STEPS: u32 = 24u;
+const SHADOW_SHARPNESS_MIN: f32 = 0.25;
+const SHADOW_SHARPNESS_MAX: f32 = 128.0;
+const MIN_LIGHT_WEIGHT: f32 = 0.01;
+
+struct Camera {
+    res: vec2f,
+    time: f32,
+    fov: f32,
+    pos: vec4f,
+    tar: vec4f,
+    vol_min: vec4f,
+    vol_size: vec4f,
+    vol_dim: vec4u,
+    shadow_dim: vec4u,
+    brick_dim: vec4u,
+    brick_extra: vec4u,
+};
+
+struct Instr {
+    centroid: vec4f,
+    rotation: vec4f,
+    params0: vec4f,
+    params1: vec4f,
+    kind: u32,
+    material: u32,
+    _pad: vec2u,
+};
+
+struct Material {
+    albedo: vec4f,
+    params: vec4f,   // metallic, roughness, specular, ior
+    emission: vec4f, // rgb, strength
+};
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<storage, read> program: array<Instr>;
+@group(0) @binding(2) var<storage, read> materials: array<Material>;
+@group(0) @binding(3) var<storage, read> volume: array<u32>;
+@group(0) @binding(4) var<storage, read> tile_lists: array<u32>;
+@group(0) @binding(5) var<storage, read> gbuf: array<vec4f>;
+@group(0) @binding(6) var<storage, read> hitCount: array<u32>;
+@group(0) @binding(7) var<storage, read_write> reflBuf: array<vec4f>;
+
+const BRICK_MAP_STATIC: u32 = 317440u;
+const BRICK_MAP_DYNAMIC: u32 = 350208u;
+const BRICK_STRIDE: u32 = 1458u;
+const K_HEADER: u32 = 11u;
+
+const HIT_EPS_BRICK: f32 = 0.06;
+const MIN_STEP_BRICK: f32 = 0.035;
+const REFL_OFFSET: f32 = 0.10;
+const REFL_MAX_T: f32 = 24.0;
+const MAX_INTERVAL_ITERS: u32 = 128u;
+const MAX_CELL_SKIPS: u32 = 128u;
+
+fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
+    let base = slot * BRICK_STRIDE;
+    let z0 = l0.z * 81u;
+    let z1 = l1.z * 81u;
+    let y0 = l0.y * 9u;
+    let y1 = l1.y * 9u;
+    let x0 = l0.x;
+    let x1 = l1.x;
+    let c000 = bitcast<f32>(volume[base + ((z0 + y0 + x0) * 2u)]);
+    let c100 = bitcast<f32>(volume[base + ((z0 + y0 + x1) * 2u)]);
+    let c010 = bitcast<f32>(volume[base + ((z0 + y1 + x0) * 2u)]);
+    let c110 = bitcast<f32>(volume[base + ((z0 + y1 + x1) * 2u)]);
+    let c001 = bitcast<f32>(volume[base + ((z1 + y0 + x0) * 2u)]);
+    let c101 = bitcast<f32>(volume[base + ((z1 + y0 + x1) * 2u)]);
+    let c011 = bitcast<f32>(volume[base + ((z1 + y1 + x0) * 2u)]);
+    let c111 = bitcast<f32>(volume[base + ((z1 + y1 + x1) * 2u)]);
+    let d00 = mix(c000, c100, f.x);
+    let d10 = mix(c010, c110, f.x);
+    let d01 = mix(c001, c101, f.x);
+    let d11 = mix(c011, c111, f.x);
+    return mix(mix(d00, d10, f.y), mix(d01, d11, f.y), f.z);
+}
+
+fn sampleBrickGrad(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> vec4f {
+    let base = slot * BRICK_STRIDE;
+    let z0 = l0.z * 81u;
+    let z1 = l1.z * 81u;
+    let y0 = l0.y * 9u;
+    let y1 = l1.y * 9u;
+    let x0 = l0.x;
+    let x1 = l1.x;
+    let c000 = bitcast<f32>(volume[base + ((z0 + y0 + x0) * 2u)]);
+    let c100 = bitcast<f32>(volume[base + ((z0 + y0 + x1) * 2u)]);
+    let c010 = bitcast<f32>(volume[base + ((z0 + y1 + x0) * 2u)]);
+    let c110 = bitcast<f32>(volume[base + ((z0 + y1 + x1) * 2u)]);
+    let c001 = bitcast<f32>(volume[base + ((z1 + y0 + x0) * 2u)]);
+    let c101 = bitcast<f32>(volume[base + ((z1 + y0 + x1) * 2u)]);
+    let c011 = bitcast<f32>(volume[base + ((z1 + y1 + x0) * 2u)]);
+    let c111 = bitcast<f32>(volume[base + ((z1 + y1 + x1) * 2u)]);
+    let fx = f.x;
+    let fy = f.y;
+    let fz = f.z;
+    let d00 = mix(c000, c100, fx);
+    let d10 = mix(c010, c110, fx);
+    let d01 = mix(c001, c101, fx);
+    let d11 = mix(c011, c111, fx);
+    let d = mix(mix(d00, d10, fy), mix(d01, d11, fy), fz);
+    let gx0 = mix(c100 - c000, c110 - c010, fy);
+    let gx1 = mix(c101 - c001, c111 - c011, fy);
+    let gx = mix(gx0, gx1, fz);
+    let gy0 = mix(c010 - c000, c110 - c100, fx);
+    let gy1 = mix(c011 - c001, c111 - c101, fx);
+    let gy = mix(gy0, gy1, fz);
+    let gz0 = mix(c001 - c000, c101 - c100, fx);
+    let gz1 = mix(c011 - c010, c111 - c110, fx);
+    let gz = mix(gz0, gz1, fy);
+    return vec4f(d, gx, gy, gz);
+}
+
+fn sampleBrickMat(slot: u32, fp: vec3f, cell3: vec3u) -> u32 {
+    let baseF = vec3f(cell3 << vec3u(3u));
+    let li = vec3u(clamp(round(fp - baseF), vec3f(0.0), vec3f(8.0)));
+    let local = (li.z * 9u + li.y) * 9u + li.x;
+    return volume[slot * BRICK_STRIDE + local * 2u + 1u];
+}
+
+fn tintFor(occ: f32, mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let a = m.albedo.a;
+    var tint = vec3f(0.0);
+    if (a < 0.99) {
+        tint = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+    }
+    return mix(vec3f(1.0), tint, occ);
+}
+
+fn coneSharpness(lightKind: u32, dist: f32, sourceSize: f32) -> f32 {
+    var k = SHADOW_SHARPNESS_MAX;
+    if (lightKind == 10u) {
+        let angle = clamp(sourceSize, 0.002, 1.2);
+        k = 1.0 / tan(angle);
+    } else {
+        k = dist / max(sourceSize, 0.002);
+    }
+    return clamp(k, SHADOW_SHARPNESS_MIN, SHADOW_SHARPNESS_MAX);
+}
+
+fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
+    let dim = camera.vol_dim.xyz;
+    let bd = camera.brick_dim.xyz;
+    if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
+        return vec3f(1.0);
+    }
+    let mn = camera.vol_min.xyz;
+    let sz = camera.vol_size.xyz;
+    let mx = mn + sz;
+    let dimf = vec3f(dim);
+    let vox = sz / dimf;
+    let invVox = dimf / sz;
+    let lpos = l > vec3f(0.0);
+    let lmask = abs(l) >= vec3f(1e-6);
+    let inv = select(1.0 / l, vec3f(1e30), abs(l) < vec3f(1e-6));
+    let ta = (mn - ro) * inv;
+    let tb = (mx - ro) * inv;
+    let t_enter = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
+    let t_exit = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    let t_start = max(t_enter, 0.03);
+    let t_end = min(t_exit, max_t);
+    if (t_end <= t_start) { return vec3f(1.0); }
+    let invL = select(1.0 / l, vec3f(0.0), abs(l) < vec3f(1e-6));
+
+    var t = t_start;
+    var vis = 1.0;
+    var best_mat = 0u;
+    for (var i = 0u; i < BOUNCE_SHADOW_STEPS; i++) {
+        if (t > t_end) { break; }
+        var got = false;
+        var d = EMPTY;
+        var slot = 0xffffffffu;
+        var fp = vec3f(0.0);
+        var cell3 = vec3u(0u);
+        var p = ro + l * t;
+        for (var skip = 0u; skip < MAX_CELL_SKIPS; skip++) {
+            if (t > t_end) { break; }
+            p = ro + l * t;
+            fp = (p - mn) * invVox - vec3f(0.5);
+            let i0f = clamp(floor(fp), vec3f(0.0), dimf - vec3f(1.0));
+            let i0 = vec3u(i0f);
+            let f = clamp(fp - i0f, vec3f(0.0), vec3f(1.0));
+            cell3 = i0 >> vec3u(3u);
+            let cellIdx = (cell3.z * bd.y + cell3.y) * bd.x + cell3.x;
+            let base3 = cell3 << vec3u(3u);
+            let l0 = i0 - base3;
+            let l1 = min(l0 + vec3u(1u), vec3u(8u));
+            let slotS = tile_lists[BRICK_MAP_STATIC + cellIdx];
+            let slotD = tile_lists[BRICK_MAP_DYNAMIC + cellIdx];
+            slot = select(slotS, slotD, slotD != 0xffffffffu);
+            if (slot == 0xffffffffu) {
+                let basef = vec3f(base3);
+                let cmin = mn + (basef + vec3f(0.5)) * vox;
+                let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+                let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+                let texit = min(tfar.x, min(tfar.y, tfar.z));
+                t += max(texit, 0.0) + 0.002;
+                continue;
+            }
+            d = sampleBrickField(slot, l0, l1, f);
+            got = true;
+            break;
+        }
+        if (!got) { break; }
+        let ratio = sharpness * d / max(t, 1e-4);
+        if (ratio < vis) {
+            vis = ratio;
+            best_mat = sampleBrickMat(slot, fp, cell3);
+        }
+        if (vis <= 0.0) { break; }
+        let basef = vec3f(cell3 << vec3u(3u));
+        let cmin = mn + (basef + vec3f(0.5)) * vox;
+        let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+        let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+        let texit = min(tfar.x, min(tfar.y, tfar.z));
+        let step = max(d, 0.02 + 0.05 * t);
+        t += min(step, max(texit, 0.002) + 0.002);
+    }
+    let occ = clamp(1.0 - clamp(vis, 0.0, 1.0), 0.0, 1.0);
+    if (occ <= 0.001) { return vec3f(1.0); }
+    return tintFor(occ, best_mat);
+}
+
+// Reflected hit source radiance: emission + shadowed direct diffuse (albedo
+// scaled by 1 - metallic). Matches the RC bounce source in src/web/rc.wgsl.
+fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let base = max(m.albedo.rgb, vec3f(0.0));
+    let diffuseColor = base * (1.0 - clamp(m.params.x, 0.0, 1.0));
+    let emission = max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
+    var lit = vec3f(0.0);
+    let count = arrayLength(&program);
+    if (count == 0u) { return emission; }
+    let hdr = program[0];
+    if (hdr.kind != K_HEADER) { return emission; }
+    let lightStart = hdr._pad.y;
+    if (lightStart > count) { return emission; }
+    for (var i = lightStart; i < count; i++) {
+        let ins = program[i];
+        if (ins.kind < 9u) { continue; }
+        var l: vec3f;
+        var att = 1.0;
+        var max_t = 30.0;
+        var dist = 1.0;
+        if (ins.kind == 10u) {
+            let d = ins.params1.xyz;
+            let dl = length(d);
+            if (dl < 1e-4) { continue; }
+            l = d / dl;
+        } else {
+            let to = ins.centroid.xyz - p;
+            dist = length(to);
+            l = to / max(dist, 1e-4);
+            let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
+            att = w * w / max(dist * dist, 0.01);
+            max_t = min(dist, ins.params0.z);
+        }
+        let ndl = max(dot(n, l), 0.0);
+        if (ndl <= 0.0) { continue; }
+        let weight = ins.params0.x * att * ndl;
+        if (weight < MIN_LIGHT_WEIGHT) { continue; }
+        let sharpness = coneSharpness(ins.kind, dist, ins.params0.w);
+        let ro = p + n * 0.02;
+        let tint = bounceConeTint(ro, l, max_t, sharpness);
+        let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
+        lit += color * weight * tint;
+    }
+    return emission + diffuseColor * lit;
+}
+
+struct TraceRes {
+    rgb: vec3f,
+    alpha: f32,
+    mat: u32,
+    hit: bool,
+};
+
+fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
+    let dim = camera.vol_dim.xyz;
+    let bd = camera.brick_dim.xyz;
+    if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
+        return TraceRes(vec3f(0.0), 1.0, 0u, false);
+    }
+    let mn = camera.vol_min.xyz;
+    let sz = camera.vol_size.xyz;
+    let mx = mn + sz;
+    let dimf = vec3f(dim);
+    let vox = sz / dimf;
+    let invVox = dimf / sz;
+    let lpos = dir > vec3f(0.0);
+    let lmask = abs(dir) >= vec3f(1e-6);
+    let inv = select(1.0 / dir, vec3f(1e30), abs(dir) < vec3f(1e-6));
+    let ta = (mn - ro) * inv;
+    let tb = (mx - ro) * inv;
+    let t_enter = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
+    let t_exit = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    let t_start = max(max(t_enter, t0), 0.0);
+    let t_end = min(t_exit, t1);
+    if (t_end <= t_start) {
+        return TraceRes(vec3f(0.0), 1.0, 0u, false);
+    }
+    let invL = select(1.0 / dir, vec3f(0.0), abs(dir) < vec3f(1e-6));
+    var t = t_start;
+
+    for (var i = 0u; i < MAX_INTERVAL_ITERS; i++) {
+        if (t > t_end) { break; }
+        var got = false;
+        var sgrad = vec4f(EMPTY, 0.0, 0.0, 0.0);
+        var slot = 0xffffffffu;
+        var fp = vec3f(0.0);
+        var cell3 = vec3u(0u);
+        var p = ro + dir * t;
+        for (var skip = 0u; skip < MAX_CELL_SKIPS; skip++) {
+            if (t > t_end) { break; }
+            p = ro + dir * t;
+            fp = (p - mn) * invVox - vec3f(0.5);
+            let i0f = clamp(floor(fp), vec3f(0.0), dimf - vec3f(1.0));
+            let i0 = vec3u(i0f);
+            let f = clamp(fp - i0f, vec3f(0.0), vec3f(1.0));
+            cell3 = i0 >> vec3u(3u);
+            let cellIdx = (cell3.z * bd.y + cell3.y) * bd.x + cell3.x;
+            let slotS = tile_lists[BRICK_MAP_STATIC + cellIdx];
+            let slotD = tile_lists[BRICK_MAP_DYNAMIC + cellIdx];
+            slot = select(slotS, slotD, slotD != 0xffffffffu);
+            if (slot == 0xffffffffu) {
+                let basef = vec3f(cell3 << vec3u(3u));
+                let cmin = mn + (basef + vec3f(0.5)) * vox;
+                let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+                let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+                let texit = min(tfar.x, min(tfar.y, tfar.z));
+                t += max(texit, 0.0) + 0.002;
+                continue;
+            }
+            let base3 = cell3 << vec3u(3u);
+            let l0 = i0 - base3;
+            let l1 = min(l0 + vec3u(1u), vec3u(8u));
+            sgrad = sampleBrickGrad(slot, l0, l1, f);
+            got = true;
+            break;
+        }
+        if (!got) { break; }
+        let d = sgrad.x;
+        if (d <= HIT_EPS_BRICK) {
+            let hp = ro + dir * t;
+            let g = vec3f(sgrad.y, sgrad.z, sgrad.w) * invVox;
+            let gl = length(g);
+            var n = -dir;
+            if (gl > 1e-6) {
+                n = g / gl;
+                if (dot(n, dir) > 0.0) { n = -n; }
+            }
+            let mat = sampleBrickMat(slot, fp, cell3);
+            return TraceRes(sourceRadianceApp(hp, n, mat), 0.0, mat, true);
+        }
+        let basef = vec3f(cell3 << vec3u(3u));
+        let cmin = mn + (basef + vec3f(0.5)) * vox;
+        let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
+        let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
+        let texit = min(tfar.x, min(tfar.y, tfar.z));
+        let step = max(d, MIN_STEP_BRICK);
+        t += min(step, max(texit, 0.002) + 0.002);
+    }
+    return TraceRes(vec3f(0.0), 1.0, 0u, false);
+}
+
+fn skyRadiance(dir: vec3f) -> vec3f {
+    return vec3f(0.05, 0.07, 0.10) * clamp(0.5 + 0.5 * dir.y, 0.0, 1.0);
+}
+
+// Karis UE4 mobile environment BRDF: specular scale for F0 and roughness.
+fn envBRDFApprox(f0: vec3f, roughness: f32, nov: f32) -> vec3f {
+    let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * nov)) * r.x + r.y;
+    let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + vec3f(ab.y);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
+    let rw = u32(camera.res.x);
+    let rh = u32(camera.res.y);
+    if (gid.x >= rw || gid.y >= rh) { return; }
+    let idx = gid.x + gid.y * rw;
+    if (hitCount[idx] == 0u) {
+        reflBuf[idx] = vec4f(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    let base = idx * MAX_HITS * 2u;
+    let gp = gbuf[base];
+    let gn = gbuf[base + 1u];
+    let pos = gp.xyz;
+    let mat = bitcast<u32>(gn.w);
+    let matCount = arrayLength(&materials);
+    let m = materials[min(mat, matCount - 1u)];
+    let baseCol = max(m.albedo.rgb, vec3f(0.0));
+    let metallic = clamp(m.params.x, 0.0, 1.0);
+    let roughness = clamp(m.params.y, 0.04, 1.0);
+    let specular = clamp(m.params.z, 0.0, 1.0);
+    let f0 = mix(vec3f(0.16 * specular * specular), baseCol, metallic);
+    let n = normalize(gn.xyz);
+    let V = normalize(camera.pos.xyz - pos);
+    let nov = clamp(dot(n, V), 0.001, 1.0);
+    let R = reflect(-V, n);
+    let ro = pos + n * REFL_OFFSET;
+    let hit = traceIntervalBricks(ro, R, 0.0, REFL_MAX_T);
+    let sky = skyRadiance(R);
+    var radiance = sky;
+    if (hit.hit) {
+        radiance = hit.rgb;
+    }
+    // Roughness approximation: blend the mirror trace toward sky radiance in
+    // the reflection direction (no multi-ray glossy lobe yet).
+    let blur = clamp(roughness * roughness * 0.85, 0.0, 0.85);
+    radiance = mix(radiance, sky, blur);
+    let fenv = envBRDFApprox(f0, roughness, nov);
+    reflBuf[idx] = vec4f(max(fenv * radiance, vec3f(0.0)), 1.0);
+}

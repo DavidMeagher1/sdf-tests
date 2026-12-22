@@ -265,3 +265,28 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   5.44 ms. No console errors; emission visible with RC off.
 - Docs `docs/materials.md`; reflections branch `feature/reflections` created
   off `main` (same base, no commits yet) to consume material params next.
+
+## M10: Reflections (feature branch, not merged)
+
+- `feature/reflections` off `main` `3cd10f8` (materials included):
+  `src/web/refl.wgsl` compute pass traces one full-res mirror reflection ray
+  per layer-0 pixel through the sparse brick tracer, shades hits with the
+  same emission + shadowed direct diffuse source as RC (4 lights, 24-step
+  cone shadows, per-light source sizes), falls back to sky radiance, blends
+  rough lobes toward sky by `roughness^2 * 0.85`, and weights by
+  `envBRDFApprox(F0, roughness, NdotV)` (Karis/UE4 mobile). `?refl=0` /
+  `__fudum.setRefl` toggle.
+- `src/web/comp.wgsl`: `reflOn` flag + binding 6 `reflBuf`; adds
+  `weight * reflBuf` on layer 0 (RC indirect remains diffuse-only).
+  `src/main.zig` embeds refl shader and places metallic 13/14 in
+  `grid_mats = {0,1,5,6,7,15,13,14}`.
+- Measured default scene (720x480, scale 1, one tab, `?lights=0.15`):
+  reflections on 106.6-120 fps, total GPU 7.73-8.72 ms (refl 1.25-1.70 ms);
+  `?refl=0` 120 fps, 6.49-6.82 ms; `?rc=0` + refl 120 fps, 6.95 ms. Host
+  tests 56/56; no console errors. Metallic cubes/boxes/ellipsoids now show
+  colored reflections of emissive orbs/scene instead of diffuse-black.
+- Limitations (docs/reflections.md): single mirror ray, roughness is a sky
+  blend (no multi-ray glossy/prefiltered env), hit source direct+emission
+  only (no indirect/reflected reflections), layer-0 only, ior unused, sky
+  gradient fallback, no temporal accumulation.
+- **Not merged to `main`** per user instruction; `stress-tests` untouched.

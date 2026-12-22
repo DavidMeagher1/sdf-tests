@@ -35,6 +35,7 @@ const lightRaw = parseFloat(params.get("lights") ?? "0.15");
 const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : 0.15;
 const state = {
     rcEnabled: params.get("rc") !== "0",
+    reflEnabled: params.get("refl") !== "0",
     rcParams,
     lightScale,
 };
@@ -96,6 +97,14 @@ async function initWebGPU() {
         shaderLog += `COMP WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}\n`;
         console.error(`COMP WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
     }
+    const reflModule = device.createShaderModule({
+        label: "App Reflection Shader Module",
+        code: decoder.decode(new Uint8Array(instance.exports.memory.buffer, instance.exports.refl_shader_ptr(), instance.exports.refl_shader_len())),
+    });
+    for (const m of (await reflModule.getCompilationInfo()).messages) {
+        shaderLog += `REFL WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}\n`;
+        console.error(`REFL WGSL ${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
+    }
 
     const bindGroupLayout = device.createBindGroupLayout({
         entries: [
@@ -129,6 +138,20 @@ async function initWebGPU() {
     });
     const rcPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [rcBindGroupLayout] });
 
+    const reflBindGroupLayout = device.createBindGroupLayout({
+        entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+            { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+        ],
+    });
+    const reflPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [reflBindGroupLayout] });
+
     const compBindGroupLayout = device.createBindGroupLayout({
         entries: [
             { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
@@ -137,6 +160,7 @@ async function initWebGPU() {
             { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
             { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
             { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: 16 } },
+            { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
         ],
     });
     const compPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compBindGroupLayout] });
@@ -165,6 +189,7 @@ async function initWebGPU() {
     const mergePipeline = cp(rcPipelineLayout, rcModule, "mergeMain");
     const irrPipeline = cp(rcPipelineLayout, rcModule, "probeIrrMain");
     const resolvePipeline = cp(rcPipelineLayout, rcModule, "resolveMain");
+    const reflPipeline = cp(reflPipelineLayout, reflModule, "reflMain");
 
     const err = await device.popErrorScope();
     if (err) console.error("WebGPU validation error:", err.message ?? err);
@@ -239,6 +264,10 @@ async function initWebGPU() {
         size: Math.max(resW * resH * 16, 16),
         usage: S.STORAGE | S.COPY_DST,
     });
+    const reflBuf = device.createBuffer({
+        size: Math.max(resW * resH * 16, 16),
+        usage: S.STORAGE | S.COPY_DST,
+    });
     const rcGlobalsBuffer = device.createBuffer({ size: 256 * 8, usage: S.UNIFORM | S.COPY_DST });
     const compGlobalsBuffer = device.createBuffer({ size: 16, usage: S.UNIFORM | S.COPY_DST });
     const sceneTex = device.createTexture({
@@ -277,6 +306,19 @@ async function initWebGPU() {
             { binding: 10, resource: { buffer: rcInd } },
         ],
     });
+    const reflBindGroup = device.createBindGroup({
+        layout: reflBindGroupLayout,
+        entries: [
+            { binding: 0, resource: { buffer: uniformBuffer } },
+            { binding: 1, resource: { buffer: programBuffer } },
+            { binding: 2, resource: { buffer: materialsBuffer } },
+            { binding: 3, resource: { buffer: volumeBuffer } },
+            { binding: 4, resource: { buffer: tileBuffer } },
+            { binding: 5, resource: { buffer: gbufBuffer } },
+            { binding: 6, resource: { buffer: hitCountBuffer } },
+            { binding: 7, resource: { buffer: reflBuf } },
+        ],
+    });
     const compBindGroup = device.createBindGroup({
         layout: compBindGroupLayout,
         entries: [
@@ -286,6 +328,7 @@ async function initWebGPU() {
             { binding: 3, resource: { buffer: rcInd } },
             { binding: 4, resource: { buffer: materialsBuffer } },
             { binding: 5, resource: { buffer: compGlobalsBuffer } },
+            { binding: 6, resource: { buffer: reflBuf } },
         ],
     });
 
@@ -323,6 +366,7 @@ async function initWebGPU() {
         state,
         info: () => ({
             rcEnabled: state.rcEnabled,
+            reflEnabled: state.reflEnabled,
             rcParams: state.rcParams,
             lightScale: instance.exports.light_scale_get(),
             totalTexels,
@@ -344,6 +388,7 @@ async function initWebGPU() {
             })(),
         }),
         setRc: (on) => { state.rcEnabled = !!on; },
+        setRefl: (on) => { state.reflEnabled = !!on; },
     };
 
     function frame(now) {
@@ -384,7 +429,7 @@ async function initWebGPU() {
         }
         device.queue.writeBuffer(rcGlobalsBuffer, 0, rcGlobalsBytes);
         compGlobalsU32[0] = state.rcEnabled ? 1 : 0;
-        compGlobalsU32[1] = 0;
+        compGlobalsU32[1] = state.reflEnabled ? 1 : 0;
         compGlobalsU32[2] = 0;
         compGlobalsU32[3] = 0;
         device.queue.writeBuffer(compGlobalsBuffer, 0, compGlobalsBytes);
@@ -415,6 +460,10 @@ async function initWebGPU() {
             dispatch("bakeDynamic", dynamicBakePipeline, dynamicCount, 1, 1, bindGroup);
         }
         dispatch("primary", primaryPipeline, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, bindGroup);
+
+        if (state.reflEnabled) {
+            dispatch("refl", reflPipeline, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, reflBindGroup);
+        }
 
         if (state.rcEnabled) {
             dispatch("rcPrep", probePrepPipeline, Math.ceil(totalProbes / 64), 1, 1, rcBindGroup, 0);
@@ -482,11 +531,12 @@ async function initWebGPU() {
             const recs = tsRecs.slice();
             slot.buf.mapAsync(GPUMapMode.READ).then(() => {
                 const t = new BigUint64Array(slot.buf.getMappedRange());
-                const acc = { bake: 0, primary: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, rcOn: state.rcEnabled };
+                const acc = { bake: 0, primary: 0, refl: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, rcOn: state.rcEnabled, reflOn: state.reflEnabled };
                 for (const [name, i0, i1] of recs) {
                     const ms = Number(t[i1] - t[i0]) / 1e6;
                     if (name === "bakeStatic" || name === "bakeDynamic") acc.bake += ms;
                     else if (name === "primary") acc.primary += ms;
+                    else if (name === "refl") acc.refl += ms;
                     else if (name === "rcPrep") { acc.rc += ms; acc.prep += ms; }
                     else if (name === "rcFill") { acc.rc += ms; acc.fill += ms; }
                     else if (name === "rcMerge") { acc.rc += ms; acc.merge += ms; }
@@ -496,7 +546,7 @@ async function initWebGPU() {
                     else if (name === "scene") acc.scene += ms;
                     else if (name === "comp") acc.comp += ms;
                 }
-                acc.total = acc.bake + acc.primary + acc.rc + acc.shadow + acc.scene + acc.comp;
+                acc.total = acc.bake + acc.primary + acc.refl + acc.rc + acc.shadow + acc.scene + acc.comp;
                 gpuMs = acc;
                 slot.buf.unmap();
                 slot.busy = false;
