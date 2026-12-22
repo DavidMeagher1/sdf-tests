@@ -271,3 +271,21 @@ The contact-edge residual is accepted/documented (see Validation results);
 4. If contact-edge accuracy ever becomes important, fix it with a
    contact-aware reference/live bias (not by cutting steps, lights, hits or
    resolution) and revisit the diagnostic findings above.
+
+## Known issue: quarter-resolution shadow pass (accepted, needs more research)
+
+The shadow pass was lowered from half resolution to quarter resolution
+(4x4 full-res pixel blocks per shadow texel, same 24/12 cone steps/lights/
+source sizes; `camera.shadow_dim = (res+3)/4`) and accepted for performance
+(gallery 90-102 fps, stress default 83-98, back 79-89; shadow bucket
+2.4-3.4 ms → 1.3-2.3 ms). **Shadows still look wonky in some views**
+(especially contact/edge regions and mirror/stress views); this is a known
+quality debt, not final. More research/fixes needed before calling shadow
+quality done:
+
+- contact-edge residual / depth-normal bilateral resolve at 4x4 texel
+  footprint (tolerance scaling, wider taps, nearest-depth/layer selection);
+- abrupt full-res silhouette fallback thresholds;
+- quarter-res shadow texel selection for thin/translucent layers;
+- re-check against shadowlab references and gallery/mirror/stress screenshots.
+- No work here should cut shadow steps, lights, source sizes, or hits.
