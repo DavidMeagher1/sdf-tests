@@ -580,6 +580,7 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
         var ray_o = ro;
         var ray_d = R;
         var throughput = vec3f(1.0);
+        var fogEndT = REFL_MAX_T;
         for (var bounce = 0u; bounce < MAX_SPEC_BOUNCES; bounce++) {
             var trans = 1.0;
             var t0 = 0.0;
@@ -593,9 +594,11 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
                 let hit = traceIntervalBricks(ray_o, ray_d, t0, REFL_MAX_T, skipMat);
                 if (!hit.hit) {
                     radiance += throughput * trans * skyRadiance(ray_d);
+                    if (bounce == 0u) { fogEndT = REFL_MAX_T; }
                     open = false;
                     break;
                 }
+                if (bounce == 0u) { fogEndT = hit.t; }
                 let hm = materials[min(hit.mat, matCount - 1u)];
                 let hop = clamp(hm.albedo.a, 0.0, 1.0);
                 let wgt = throughput * trans * hop;
@@ -642,6 +645,7 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
         // Roughness approximation: blend the mirror trace toward sky radiance in
         // the reflection direction (no multi-ray glossy lobe yet).
         radiance = mix(radiance, sky, blur0);
+        reflBuf[outIdx + 1u] = vec4f(pos, fogEndT);
         reflBuf[outIdx] = vec4f(max(fenv0 * radiance, vec3f(0.0)), 1.0);
     }
 }

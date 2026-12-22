@@ -241,6 +241,12 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
   means thin reflected features (e.g. slim window mullions seen at distance in
   a mirror) can soften/disappear in the reflection while remaining visible in
   direct view; this is the accepted quarter-res trade-off, not a ray miss.
+- Volumetric medium scattering in reflections is applied by the separate
+  `reflfog.wgsl` pass (see `docs/volumetric-lighting.md`), using the shared
+  world-space scatter-source grid and the reflection path length stored in the
+  receiver record; `?vol=0` disables it together with the direct volumetric
+  pass. Layer-aware reflection tracing on the stress back-of-room view remains
+  a known performance gap (see `docs/volumetric-lighting.md` measurements).
 - `ior` is stored/reserved but unused; no refraction or dielectric
   transmission yet.
 - Sky fallback is the simple dark gradient; no real environment/IBL or

@@ -808,6 +808,9 @@ fn primaryMain(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id)
         }
         steps += 1u;
     }
+    if (hits < MAX_HITS) {
+        gbuf[base + hits * 2u] = vec4f(0.0, 0.0, 0.0, 0.0);
+    }
     hitCount[pixel] = hits;
 }
 
