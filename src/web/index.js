@@ -31,16 +31,22 @@ const rcParams = {
     levels: Math.max(1, Math.min(8, parseInt(params.get("levels") ?? "4", 10) || 4)),
     t0: Math.max(0.05, Math.min(8.0, parseFloat(params.get("t0") ?? "1.0") || 1.0)),
 };
-const lightRaw = parseFloat(params.get("lights") ?? "0.15");
-const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : 0.15;
+const sceneMode = params.get("scene") === "mirrors" ? 1 : 0;
+const sceneName = sceneMode === 1 ? "mirrors" : "gallery";
+const lightDefault = sceneMode === 1 ? 0.7 : 0.15;
+const lightRaw = parseFloat(params.get("lights") ?? String(lightDefault));
+const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : lightDefault;
 const state = {
     rcEnabled: params.get("rc") !== "0",
     reflEnabled: params.get("refl") !== "0",
     rcParams,
     lightScale,
+    sceneMode,
+    sceneName,
 };
 instance.exports._set_scale(scale);
 instance.exports._set_light_scale(lightScale);
+instance.exports._set_scene(sceneMode);
 instance.exports._set_rc(rcParams.w0, rcParams.h0, rcParams.az0, rcParams.pol0, rcParams.levels, rcParams.t0);
 instance.exports._init();
 
@@ -370,6 +376,8 @@ async function initWebGPU() {
         info: () => ({
             rcEnabled: state.rcEnabled,
             reflEnabled: state.reflEnabled,
+            sceneMode: state.sceneMode,
+            sceneName: state.sceneName,
             rcParams: state.rcParams,
             lightScale: instance.exports.light_scale_get(),
             totalTexels,
