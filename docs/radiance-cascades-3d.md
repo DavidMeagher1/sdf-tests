@@ -447,24 +447,24 @@ Quality decisions:
 - **Layer-0 only:** probes read G-buffer layer 0; indirect is added to the
   first hit only.
 - **Transport simplification:** RC treats the first brick-field hit as an
-  opaque diffuse bounce with `albedo * shadowed direct`; alpha/thin-shell
-  layering remains in the direct pass. No emissive materials / emission in
-  the app yet (materials feature branch later), so the dim gallery gets RC
-  indirect only from its 4 direct lights; no multi-bounce, no temporal
-  accumulation.
+  opaque diffuse bounce with `diffuse * shadowed direct` plus emission; alpha/
+  thin-shell layering remains in the direct pass. Emissive materials/orbs are
+  present after the materials branch (10 orbs, materials 10-12); metallic
+  diffuse is excluded and emission is added in direct shading. No
+  multi-bounce, no temporal accumulation, no indirect specular yet.
 
-Measured on the dim gallery app scene (n=10, 100 objects + floor,
-`?lights=0.25`, 720x480, scale 1, one visible tab, GPU timestamps):
+Measured on the dim gallery app scene after the materials branch (n=10, 100
+objects + floor + 10 emissive orbs, `?lights=0.15`, 720x480, scale 1, one
+visible tab, GPU timestamps):
 
-| state | fps | total GPU ms | rc ms (fill) | shadow ms | composite ms |
+| state | fps | total GPU ms | rc ms | shadow ms | composite ms |
 |---|---:|---:|---:|---:|---:|
-| RC on (default) | 110.9-114.1 | 8.00-8.45 | 1.90-2.23 (1.11-1.57) | 2.75-2.88 | 0.39-0.46 |
-| RC off (`?rc=0`) | ~120 | ~6.03 | 0 | 2.56 | 0 |
+| RC on (default) | 114.8-120 | 7.34-7.93 | 1.51-1.97 | 2.49-2.69 | 0.39-0.46 |
+| RC off (`?rc=0`) | 120 | 5.44 | 0 | 2.42 | 0.07 |
 
-Earlier single-sphere app scene for reference: 120 fps cap, total GPU
-6.62-7.08 ms with RC (rc 1.57-1.84 ms). The dim gallery costs more in primary
-(100 objects) and shadow (4 lights) and raises fill cost slightly because
-bounce-hit light is shadowed for 4 lights.
+Before emissive materials (dim gallery, `?lights=0.25`, no orbs): 110.9-114.1
+fps, total GPU 8.00-8.45 ms; earlier single-sphere app scene: 120 fps cap,
+6.62-7.08 ms. Direct material shading details: `docs/materials.md`.
 
 Other checks: host tests 55/55 pass; no browser console errors at default,
 `?lights=0.15/0.25/0.35`, `?rc=0`, non-default RC params
@@ -477,9 +477,11 @@ because `lightMain` and its bind group layout are unchanged.
 
 ## Not done / next steps
 
-- Emissive materials / material emission are not in the app yet; the dim
-  gallery omits the 10 emissive orbs. A materials feature branch will add
-  emission (glow + RC emitter source) and revisit the scene/light balance.
+- Emissive materials and material emission were added on the materials branch
+  (`docs/materials.md`): the dim gallery now has the 10 emissive orbs again,
+  emission is shaded directly and feeds RC bounce source, and materials carry
+  metallic/roughness/specular/ior for the reflections branch. Metallic
+  examples 13/14 are defined but not placed until reflections exist.
 - Edge-pixel residual from the shadow lab (max ~104-167/255) is deferred to a
   separate feature branch.
 - Indirect is layer-0 only and single bounce; multi-layer translucent indirect

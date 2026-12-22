@@ -32,6 +32,8 @@ struct Instr {
 
 struct Material {
     albedo: vec4f,
+    params: vec4f,   // metallic, roughness, specular, ior
+    emission: vec4f, // rgb, strength
 };
 
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
@@ -999,17 +1001,58 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
     return out;
 }
 
-fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albedo: vec3f, shadow_steps: u32) -> vec3f {
+fn materialEmission(m: Material) -> vec3f {
+    return max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
+}
+
+fn fresnelSchlick(cosT: f32, f0: vec3f) -> vec3f {
+    return f0 + (vec3f(1.0) - f0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+}
+
+fn distributionGGX(ndh: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-6);
+}
+
+fn geometrySchlickGGX(ndx: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return ndx / max(ndx * (1.0 - k) + k, 1e-6);
+}
+
+fn geometrySmith(ndv: f32, ndl: f32, roughness: f32) -> f32 {
+    return geometrySchlickGGX(ndv, roughness) * geometrySchlickGGX(ndl, roughness);
+}
+
+// Direct shading for a material (docs/materials.md): Lambert diffuse on
+// base * (1 - metallic) plus GGX direct specular with Schlick/Fresnel F0
+// (dielectric F0 = 0.16 * specular^2, metallic F0 = base color), then
+// emissive radiance. Tinted shadow visibility applies to both diffuse and
+// specular. Ambient 0.12 remains diffuse-only; reflections are a later branch.
+fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, m: Material, shadow_steps: u32) -> vec3f {
+    let base = max(m.albedo.rgb, vec3f(0.0));
+    let metallic = clamp(m.params.x, 0.0, 1.0);
+    let roughness = clamp(m.params.y, 0.04, 1.0);
+    let specular = clamp(m.params.z, 0.0, 1.0);
+    let diffuseColor = base * (1.0 - metallic);
+    let f0 = mix(vec3f(0.16 * specular * specular), base, metallic);
+    let emission = materialEmission(m);
+
     var lit = vec3f(0.12);
+    var spec = vec3f(0.0);
     let matCount = arrayLength(&materials);
     let count = arrayLength(&program);
-    if (count == 0u) { return albedo * lit; }
+    if (count == 0u) { return diffuseColor * lit + emission; }
     let hdr = program[HEADER];
-    if (hdr.kind != K_HEADER) { return albedo * lit; }
+    if (hdr.kind != K_HEADER) { return diffuseColor * lit + emission; }
     let lightStart = hdr._pad.y;
-    if (lightStart > count) { return albedo * lit; }
+    if (lightStart > count) { return diffuseColor * lit + emission; }
     let lightCount = camera.shadow_dim.z;
     let tap = computeHalfTap(pos, n, layer, pixel);
+    let V = normalize(camera.pos.xyz - pos);
+    let ndv = max(dot(n, V), 1e-4);
 
     for (var i = lightStart; i < count; i++) {
         let ins = program[i];
@@ -1054,9 +1097,18 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, albe
         }
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
+
+        let H = normalize(V + l);
+        let ndh = max(dot(n, H), 0.0);
+        let vdh = max(dot(V, H), 0.0);
+        let D = distributionGGX(ndh, roughness);
+        let G = geometrySmith(ndv, ndl, roughness);
+        let F = fresnelSchlick(vdh, f0);
+        let specBRDF = D * G * F / max(4.0 * ndv * ndl, 1e-4);
+        spec += color * weight * specBRDF * tint;
     }
 
-    return albedo * lit;
+    return diffuseColor * lit + spec + emission;
 }
 
 @fragment
@@ -1086,7 +1138,7 @@ fn lightMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
         let m = materials[min(mat, matCount - 1u)];
         let ro = pos + n * 0.01;
         let shadow_steps = select(SHADOW_STEPS_LATER, SHADOW_STEPS_FIRST, k == 0u);
-        col += weight * shadeDeferred(n, pos, k, pix, ro, m.albedo.rgb, shadow_steps);
+        col += weight * shadeDeferred(n, pos, k, pix, ro, m, shadow_steps);
         sumW += weight;
     }
     let trans = clamp(1.0 - sumW, 0.0, 1.0);

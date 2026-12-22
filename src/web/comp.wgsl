@@ -14,6 +14,8 @@ struct CompGlobals {
 
 struct Material {
     albedo: vec4f,
+    params: vec4f,   // metallic, roughness, specular, ior
+    emission: vec4f, // rgb, strength
 };
 
 @group(0) @binding(0) var sceneTex: texture_2d<f32>;
@@ -51,9 +53,12 @@ fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
         let b = gbuf[base + 1u];
         let mat = bitcast<u32>(b.w);
         let matCount = arrayLength(&materials);
-        let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+        let m = materials[min(mat, matCount - 1u)];
+        // Indirect diffuse only; metals (metallic=1) have no diffuse albedo.
+        // Direct emission and direct specular are already in the scene texture.
+        let diffuse = max(m.albedo.rgb, vec3f(0.0)) * (1.0 - clamp(m.params.x, 0.0, 1.0));
         let weight = a.w;
-        col += weight * albedo * rcInd[pixel].rgb;
+        col += weight * diffuse * rcInd[pixel].rgb;
     }
     return vec4f(clamp(max(col, vec3f(0.0)), vec3f(0.0), vec3f(1.0)), 1.0);
 }
