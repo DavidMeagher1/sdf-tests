@@ -302,6 +302,9 @@ fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
     let opacity = clamp(m.albedo.a, 0.0, 1.0);
     let diffuseColor = base * (1.0 - clamp(m.params.x, 0.0, 1.0));
     let emission = max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
+    if (max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) <= 1e-6) {
+        return opacity * emission;
+    }
     var lit = vec3f(0.0);
     let count = arrayLength(&program);
     if (count == 0u) { return opacity * emission; }
@@ -378,11 +381,14 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
     }
     let invL = select(1.0 / dir, vec3f(0.0), abs(dir) < vec3f(1e-6));
     var t = t_start;
+    var last_l0 = vec3u(0u);
+    var last_l1 = vec3u(0u);
+    var last_f = vec3f(0.0);
 
     for (var i = 0u; i < MAX_INTERVAL_ITERS; i++) {
         if (t > t_end) { break; }
         var got = false;
-        var sgrad = vec4f(EMPTY, 0.0, 0.0, 0.0);
+        var dist = EMPTY;
         var slot = 0xffffffffu;
         var fp = vec3f(0.0);
         var cell3 = vec3u(0u);
@@ -396,11 +402,14 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
             let f = clamp(fp - i0f, vec3f(0.0), vec3f(1.0));
             cell3 = i0 >> vec3u(3u);
             let cellIdx = (cell3.z * bd.y + cell3.y) * bd.x + cell3.x;
+            let base3 = cell3 << vec3u(3u);
+            let l0 = i0 - base3;
+            let l1 = min(l0 + vec3u(1u), vec3u(8u));
             let slotS = tile_lists[BRICK_MAP_STATIC + cellIdx];
             let slotD = tile_lists[BRICK_MAP_DYNAMIC + cellIdx];
             slot = select(slotS, slotD, slotD != 0xffffffffu);
             if (slot == 0xffffffffu) {
-                let basef = vec3f(cell3 << vec3u(3u));
+                let basef = vec3f(base3);
                 let cmin = mn + (basef + vec3f(0.5)) * vox;
                 let cmax = min(mn + (basef + vec3f(8.5)) * vox, mx);
                 let tfar = select(vec3f(1e30), (select(cmin, cmax, lpos) - p) * invL, lmask);
@@ -408,17 +417,18 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
                 t += max(texit, 0.0) + 0.002;
                 continue;
             }
-            let base3 = cell3 << vec3u(3u);
-            let l0 = i0 - base3;
-            let l1 = min(l0 + vec3u(1u), vec3u(8u));
-            sgrad = sampleBrickGrad(slot, l0, l1, f);
+            last_l0 = l0;
+            last_l1 = l1;
+            last_f = f;
+            dist = sampleBrickField(slot, l0, l1, f);
             got = true;
             break;
         }
         if (!got) { break; }
-        let d = sgrad.x;
+        let d = dist;
         if (d <= HIT_EPS_BRICK) {
             let hp = ro + dir * t;
+            let sgrad = sampleBrickGrad(slot, last_l0, last_l1, last_f);
             let g = vec3f(sgrad.y, sgrad.z, sgrad.w) * invVox;
             let gl = length(g);
             var n = -dir;
@@ -440,28 +450,20 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
     return TraceRes(vec3f(0.0), 1.0, 0u, false);
 }
 
-fn simWeight(ppos: vec3f, pn: vec3f, cpos: vec4f, cn: vec4f, tol: f32) -> f32 {
+fn simWeight(ppos: vec3f, pn: vec3f, cpos: vec4f, cn: vec4f, inv_tol2: f32) -> f32 {
     if (cpos.w < 0.5) { return 0.0; }
     let dv = cpos.xyz - ppos;
     let dd = dot(dv, dv);
     let dn = max(dot(pn, cn.xyz), 0.0);
     let dn2 = dn * dn;
-    return exp(-dd / (tol * tol)) * dn2 * dn2;
+    return exp(-dd * inv_tol2) * dn2 * dn2;
 }
 
-fn depthTol(step_px: f32, depth: f32, normal: vec3f, pos: vec3f) -> f32 {
-    let fov = clamp(camera.fov, 0.01, 3.0);
-    let tanHalf = tan(fov * 0.5);
+fn depthTol(step_px: f32, depth: f32, normal: vec3f, pos: vec3f, tanHalf: f32, fwd: vec3f) -> f32 {
     let world_per_px = 2.0 * tanHalf * max(depth, 0.1) / camera.res.y;
-    let fwd = normalize(camera.tar.xyz - camera.pos.xyz);
     let vdir = normalize(pos - camera.pos.xyz);
     let obl = clamp(abs(dot(vdir, normal)), 0.25, 1.0);
     return max(0.05, 1.25 * step_px * world_per_px / obl);
-}
-
-fn cameraDepth(pos: vec3f) -> f32 {
-    let fwd = normalize(camera.tar.xyz - camera.pos.xyz);
-    return max(dot(pos - camera.pos.xyz, fwd), 0.1);
 }
 
 // Snap every cascade probe to its screen pixel and copy the primary G-buffer
@@ -577,8 +579,11 @@ fn mergeMain(@builtin(global_invocation_id) gid: vec3u) {
     let y0 = u32(y0f);
     let x1 = min(x0 + 1u, nc.w - 1u);
     let y1 = min(y0 + 1u, nc.h - 1u);
-    let depth = cameraDepth(pp.xyz);
-    let tol = depthTol(m.step_y, depth, pn.xyz, pp.xyz);
+    let fwd = normalize(camera.tar.xyz - camera.pos.xyz);
+    let tanHalf = tan(clamp(camera.fov, 0.01, 3.0) * 0.5);
+    let depth = max(dot(pp.xyz - camera.pos.xyz, fwd), 0.1);
+    let tol = depthTol(m.step_y, depth, pn.xyz, pp.xyz, tanHalf, fwd);
+    let inv_tol2 = 1.0 / (tol * tol);
     let xs = array<u32, 4>(x0, x1, x0, x1);
     let ys = array<u32, 4>(y0, y0, y1, y1);
     let bw = array<f32, 4>((1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty);
@@ -589,8 +594,9 @@ fn mergeMain(@builtin(global_invocation_id) gid: vec3u) {
         let cp = nc.probe_offset + cp_;
         let cpoff = RG.dims.z + cp * 2u;
         let cpos = rc_buf[cpoff];
+        if (cpos.w < 0.5) { continue; }
         let cn = rc_buf[cpoff + 1u];
-        let w = bw[k] * simWeight(pp.xyz, pn.xyz, cpos, cn, tol);
+        let w = bw[k] * simWeight(pp.xyz, pn.xyz, cpos, cn, inv_tol2);
         if (w > 0.0) {
             let base = nc.offset + cp_ * nc.dirs;
             let cv = (rc_buf[base + cd0] + rc_buf[base + cd1]) * 0.5;
@@ -671,7 +677,7 @@ fn probeIrrMain(@builtin(global_invocation_id) gid: vec3u) {
 
 // 4x4 Gaussian x depth/normal bilateral sample of cascade-0 probe irradiance
 // at a full-res surface point.
-fn sampleProbeIrr(pos: vec3f, n: vec3f, screen_pos: vec2f, depth: f32) -> vec3f {
+fn sampleProbeIrr(pos: vec3f, n: vec3f, screen_pos: vec2f, depth: f32, tanHalf: f32, fwd: vec3f) -> vec3f {
     let m0 = RC_META[0];
     let u = vec2f(
         (screen_pos.x - m0.origin_x) / m0.step_x,
@@ -679,28 +685,39 @@ fn sampleProbeIrr(pos: vec3f, n: vec3f, screen_pos: vec2f, depth: f32) -> vec3f 
     );
     let bx = i32(floor(u.x));
     let by = i32(floor(u.y));
-    let tol = depthTol(m0.step_y, depth, n, pos);
+    let tol = depthTol(m0.step_y, depth, n, pos, tanHalf, fwd);
+    let inv_tol2 = 1.0 / (tol * tol);
     let inv_2s2 = 1.0 / (2.0 * 0.9 * 0.9);
+    let ex = array<f32, 4>(
+        exp(-(f32(bx - 1) - u.x) * (f32(bx - 1) - u.x) * inv_2s2),
+        exp(-(f32(bx) - u.x) * (f32(bx) - u.x) * inv_2s2),
+        exp(-(f32(bx + 1) - u.x) * (f32(bx + 1) - u.x) * inv_2s2),
+        exp(-(f32(bx + 2) - u.x) * (f32(bx + 2) - u.x) * inv_2s2),
+    );
+    let ey = array<f32, 4>(
+        exp(-(f32(by - 1) - u.y) * (f32(by - 1) - u.y) * inv_2s2),
+        exp(-(f32(by) - u.y) * (f32(by) - u.y) * inv_2s2),
+        exp(-(f32(by + 1) - u.y) * (f32(by + 1) - u.y) * inv_2s2),
+        exp(-(f32(by + 2) - u.y) * (f32(by + 2) - u.y) * inv_2s2),
+    );
     var acc = vec3f(0.0);
     var wsum = 0.0;
     var acc2 = vec3f(0.0);
     var wsum2 = 0.0;
-    for (var oy = -1; oy <= 2; oy = oy + 1) {
-        let iy = by + oy;
+    for (var oy = 0; oy < 4; oy = oy + 1) {
+        let iy = by + oy - 1;
         if (iy < 0 || iy >= i32(m0.h)) { continue; }
-        let dy = f32(iy) - u.y;
-        for (var ox = -1; ox <= 2; ox = ox + 1) {
-            let ix = bx + ox;
+        for (var ox = 0; ox < 4; ox = ox + 1) {
+            let ix = bx + ox - 1;
             if (ix < 0 || ix >= i32(m0.w)) { continue; }
-            let dx = f32(ix) - u.x;
-            let bw = exp(-(dx * dx + dy * dy) * inv_2s2);
+            let bw = ex[ox] * ey[oy];
             let pi = u32(iy) * m0.w + u32(ix);
             let cpoff = RG.dims.z + pi * 2u;
             let cpp = rc_buf[cpoff];
-            let cpn = rc_buf[cpoff + 1u];
             if (cpp.w > 0.5) {
+                let cpn = rc_buf[cpoff + 1u];
                 let irr = rc_buf[RG.dims.w + pi].rgb;
-                let w = bw * simWeight(pos, n, cpp, cpn, tol);
+                let w = bw * simWeight(pos, n, cpp, cpn, inv_tol2);
                 acc = acc + irr * w;
                 wsum = wsum + w;
                 acc2 = acc2 + irr * bw;
@@ -731,7 +748,9 @@ fn resolveMain(@builtin(global_invocation_id) gid: vec3u) {
     let pos = gp.xyz;
     let n = gn.xyz;
     let px = vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
-    let depth = cameraDepth(pos);
-    let ind = sampleProbeIrr(pos, n, px, depth);
+    let fwd = normalize(camera.tar.xyz - camera.pos.xyz);
+    let tanHalf = tan(clamp(camera.fov, 0.01, 3.0) * 0.5);
+    let depth = max(dot(pos - camera.pos.xyz, fwd), 0.1);
+    let ind = sampleProbeIrr(pos, n, px, depth, tanHalf, fwd);
     rcInd[idx] = vec4f(max(ind, vec3f(0.0)), 1.0);
 }
