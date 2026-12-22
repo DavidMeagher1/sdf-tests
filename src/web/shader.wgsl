@@ -960,8 +960,10 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
     let maxI = vec2i(i32(halfW) - 1, i32(halfH) - 1);
     var idxs: array<u32, 4>;
     var ws: array<f32, 4>;
+    var bws: array<f32, 4>;
     var k = 0u;
     var wsum = 0.0;
+    var bwsum = 0.0;
     for (var j = 0u; j < 2u; j++) {
         for (var i = 0u; i < 2u; i++) {
             let bx = clamp(i0.x + i32(i), 0, maxI.x);
@@ -970,12 +972,14 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
             let wy = select(1.0 - fr.y, fr.y, j == 1u);
             let bw = wx * wy;
             var w = 0.0;
+            var bvalid = 0.0;
             var hidx = 0u;
             if (bw > 0.0) {
                 let hp = u32(by) * halfW + u32(bx);
                 hidx = hp * MAX_HITS + layer;
                 let rec = halfHit[hidx];
                 if (rec.x < 1e8) {
+                    bvalid = bw;
                     let dt = abs(depth - rec.x);
                     let tol = 0.015 + 0.012 * depth;
                     let dw = 1.0 - smoothstep(tol, tol * 2.0, dt);
@@ -985,9 +989,20 @@ fn computeHalfTap(pos: vec3f, n: vec3f, layer: u32, pixel: vec2u) -> HalfTap {
             }
             idxs[k] = hidx;
             ws[k] = w;
+            bws[k] = bvalid;
             wsum += w;
+            bwsum += bvalid;
             k += 1u;
         }
+    }
+    // Continuous fallback: if the bilateral depth/normal weights all reject
+    // (silhouette/contact between quarter-res shadow texels), use plain
+    // bilinear weights over valid shadow texels instead of switching to a
+    // separate full-res cone trace. This removes the patchy hard transitions
+    // at edges while keeping shadows smooth.
+    if (wsum <= 1e-4 && bwsum > 1e-4) {
+        for (var t = 0u; t < 4u; t++) { ws[t] = bws[t]; }
+        wsum = bwsum;
     }
     out.i0 = idxs[0];
     out.i1 = idxs[1];
@@ -1086,9 +1101,6 @@ fn shadeDeferred(n: vec3f, pos: vec3f, layer: u32, pixel: vec2u, ro: vec3f, m: M
             acc += shadowBuf[tap.i2 * lightCount + slot].xyz * tap.w2;
             acc += shadowBuf[tap.i3 * lightCount + slot].xyz * tap.w3;
             tint = acc / tap.wsum;
-        } else {
-            let sharpness = coneSharpness(ins.kind, dist, ins.params0.w);
-            tint = shadowTint(ro, l, max_t, shadow_steps, sharpness);
         }
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
