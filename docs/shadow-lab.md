@@ -163,12 +163,25 @@ Readings:
   coverage compared with the reference's linear thin-shell expectation, and
   stack max error rises. The lab can keep it for future work on shells, but it
   is not a candidate for the app yet.
-- **Max error (104-167) is a few edge pixels** shared by all variants (e.g.
-  contact x=477/519 y=345-347; stack x=498 y=313): live is much brighter than
-  the reference at those pixels. Most likely half-res shadow upsample /
-  silhouette handling or the fixed 0.02-0.04 ray-start offset at contact
-  boundaries; not solved in this pass. Mean/RMSE are the useful comparisons
-  until those pixels are diagnosed.
+- **Accepted limitation: contact-edge residual (max 104-167/255)** shared by
+  all variants. The worst pixels are a 1-2 px band along the yellow rounded
+  box / floor contact line (contact x≈428-532, y≈341-347; stack x=498,
+  y=313). Overall error stays small (mean < 0.9/255, RMSE ~5/255). A later
+  diagnostic branch (scrapped) found:
+  - forcing full-res cone trace was worse (mean 0.956, RMSE 5.89, max 175),
+    so half-res upsample is not the main cause;
+  - a later reference ray start (0.06) only nudged mean 0.869 -> 0.867 and
+    left the contact cluster;
+  - a later live cone start (0.06) improved mean to 0.848 / RMSE 4.89 but the
+    same contact pixels remained;
+  - a finer shadow-lab voxel target (0.08 vs 0.12) improved mean to 0.833 /
+    RMSE 4.83 but max stayed ~168.
+  The residual is a sub-epsilon contact ambiguity between the analytic
+  reference (treats near-surface starts as opaque shell hits) and the
+  cone/brick trace (treats some as leaving/unshadowed), plus small corner
+  soft-shadow differences. It is not a broad shadow leak and not
+  variant-specific, so it was accepted as a documented limitation rather than
+  changing shadow quality constants or masking pixels.
 
 Per-pixel artifacts visible on `iq`/`iq+beer`: dark streaks on the red sphere
 top and a few floor dots in `contact`, blocky penumbra remnants in `stack`.
@@ -244,16 +257,17 @@ Verification after integration (720x480, scale 1, one visible tab):
 
 ## Next steps
 
-1. Diagnose the shared max-error edge pixels (half-res upsample vs reference
-   ray-start/contact). If it is upsample leakage, consider sharper silhouette
-   fallback rather than lowering resolution or steps.
-2. Revisit multi-occluder tint with an actual shell-crossing tracer over the
+The contact-edge residual is accepted/documented (see Validation results);
+`feature/shadow-edge-residual` was scrapped without merging. Remaining ideas:
+
+1. Revisit multi-occluder tint with an actual shell-crossing tracer over the
    analytic/BVH surface list instead of incremental cone deltas; the current
    per-sample material lookup in `coneShadow` is only a nearest-sample guess.
-3. Keep temporal accumulation out until the deterministic variants are settled;
+2. Keep temporal accumulation out until the deterministic variants are settled;
    every current variant is single-frame and ghost-free.
-4. Consider cleaning up the lab to read source sizes from the encoded lights
+3. Consider cleaning up the lab to read source sizes from the encoded lights
    instead of a duplicate `lightInfo` uniform, if the URL override convenience
    is no longer needed.
-5. Sync branches per policy (`main` must stay stress-free; `stress-tests`
-   carries the stress harness; then revisit the parked RC integration plan).
+4. If contact-edge accuracy ever becomes important, fix it with a
+   contact-aware reference/live bias (not by cutting steps, lights, hits or
+   resolution) and revisit the diagnostic findings above.

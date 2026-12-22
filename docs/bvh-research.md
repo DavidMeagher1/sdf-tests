@@ -1040,7 +1040,8 @@ the app and stress pages. `sdf.zig` light shapes store `light_point.radius` and
 Steps (24/12), lights, hits, resolution and the tint formula are unchanged.
 App: 119.8 fps average, no console errors. Stress n=32: overview
 113.7-119.9 fps, closeup 66.4-77.7 fps, no console errors. `iq`/`beer` remain
-lab-only; edge residual diagnosis and branch sync are next.
+lab-only; edge residual is an accepted/documented contact-line limitation
+(`docs/shadow-lab.md`), not a blocker.
 
 ## 16. Applied: app radiance cascades indirect (`feature/rc-integration`)
 
@@ -1076,8 +1077,8 @@ bounce-hit light.
   114.8-120 fps, total GPU 7.34-7.93 ms (rc 1.51-1.97 ms), `?rc=0` 120 fps /
   5.44 ms. Host tests 56/56 on materials branch; no console errors; fly W and
   R verified. Shadowed bounce source is not yet validated against an
-  independent brute-force reference; lab edge residual is deferred to a later
-  feature branch.
+  independent brute-force reference; lab edge residual is accepted as a
+  documented contact-line limitation (`docs/shadow-lab.md`).
 
 ## 17. Materials (`feature/materials`, PBR params + emission)
 
