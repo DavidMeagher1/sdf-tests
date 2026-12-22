@@ -297,7 +297,7 @@ async function initWebGPU() {
     // Volumetric lighting buffers: compact root-light list + emissive emitters
     // (filled from the program/materials each frame), world-space tinted light
     // transmittance grid, and quarter-res screen scattering/transmittance.
-    const VOL_GRID_X = 40, VOL_GRID_Y = 24, VOL_GRID_Z = 40, VOL_GRID_STRIDE = 9;
+    const VOL_GRID_X = 32, VOL_GRID_Y = 20, VOL_GRID_Z = 32, VOL_GRID_STRIDE = 9;
     const VOL_MAX_LIGHTS = 8, VOL_MAX_EMITTERS = 24;
     const VOL_STRUCT_U8 = 48, VOL_EMIT_U8 = 32;
     const volLightsBuffer = device.createBuffer({ size: VOL_MAX_LIGHTS * VOL_STRUCT_U8, usage: S.STORAGE | S.COPY_DST });
@@ -595,7 +595,8 @@ async function initWebGPU() {
         const camNow = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         let volLightCount = 0;
         let volEmitCount = 0;
-        if (state.volEnabled && programSize > 0) {
+        if (programSize > 0) {
+            if (state.volEnabled) {
             const progBuf = new Uint8Array(instance.exports.memory.buffer, instance.exports.program_ptr(), programSize);
             const pdv = new DataView(progBuf.buffer, progBuf.byteOffset, progBuf.byteLength);
             const instrCount = Math.floor(programSize / 80);
@@ -653,18 +654,20 @@ async function initWebGPU() {
                     volEmitCount++;
                 }
             }
+            }
             // gridDim / gridMin+range / gridSize+emitCount / medium / tint / misc
             volParamsU32[0] = VOL_GRID_X; volParamsU32[1] = VOL_GRID_Y; volParamsU32[2] = VOL_GRID_Z; volParamsU32[3] = volLightCount;
             volParamsF32[4] = camNow.getFloat32(48, true); volParamsF32[5] = camNow.getFloat32(52, true); volParamsF32[6] = camNow.getFloat32(56, true);
             volParamsF32[7] = state.volRange;
             volParamsF32[8] = camNow.getFloat32(64, true); volParamsF32[9] = camNow.getFloat32(68, true); volParamsF32[10] = camNow.getFloat32(72, true);
             volParamsF32[11] = volEmitCount;
-            volParamsF32[12] = 0.90; volParamsF32[13] = 0.92; volParamsF32[14] = 0.96; volParamsF32[15] = state.volDensity;
-            volParamsF32[16] = state.volTint; volParamsF32[17] = state.volEmitScale; volParamsF32[18] = state.volPhase; volParamsF32[19] = 0;
-            volParamsF32[20] = state.volExtinction; volParamsF32[21] = state.volStrength; volParamsF32[22] = 0.05; volParamsF32[23] = 0;
+            volParamsF32[12] = 0.90; volParamsF32[13] = 0.92; volParamsF32[14] = 0.96;
+            volParamsF32[15] = state.volEnabled ? state.volDensity : 0.0;
+            volParamsF32[16] = state.volTint; volParamsF32[17] = state.volEnabled ? state.volEmitScale : 0.0; volParamsF32[18] = state.volPhase; volParamsF32[19] = 0;
+            volParamsF32[20] = state.volExtinction; volParamsF32[21] = state.volEnabled ? state.volStrength : 0.0; volParamsF32[22] = 0.05; volParamsF32[23] = 0;
             device.queue.writeBuffer(volParamsBuffer, 0, volParamsBytes);
-            if (volLightCount > 0) device.queue.writeBuffer(volLightsBuffer, 0, volLightsData, 0, volLightCount * 12);
-            if (volEmitCount > 0) device.queue.writeBuffer(volEmittersBuffer, 0, volEmittersData, 0, volEmitCount * 8);
+            if (state.volEnabled && volLightCount > 0) device.queue.writeBuffer(volLightsBuffer, 0, volLightsData, 0, volLightCount * 12);
+            if (state.volEnabled && volEmitCount > 0) device.queue.writeBuffer(volEmittersBuffer, 0, volEmittersData, 0, volEmitCount * 8);
             state.volLightCount = volLightCount;
             state.volEmitCount = volEmitCount;
         }
@@ -754,13 +757,14 @@ async function initWebGPU() {
             const recs = tsRecs.slice();
             slot.buf.mapAsync(GPUMapMode.READ).then(() => {
                 const t = new BigUint64Array(slot.buf.getMappedRange());
-                const acc = { bake: 0, primary: 0, refl: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, vol: 0, rcOn: state.rcEnabled, reflOn: state.reflEnabled, volOn: state.volEnabled };
+                const acc = { bake: 0, primary: 0, refl: 0, rc: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0, shadow: 0, scene: 0, comp: 0, vol: 0, volGrid: 0, volMarch: 0, rcOn: state.rcEnabled, reflOn: state.reflEnabled, volOn: state.volEnabled };
                 for (const [name, i0, i1] of recs) {
                     const ms = Number(t[i1] - t[i0]) / 1e6;
                     if (name === "bakeStatic" || name === "bakeDynamic") acc.bake += ms;
                     else if (name === "primary") acc.primary += ms;
                     else if (name === "refl") acc.refl += ms;
-                    else if (name === "volGrid" || name === "vol") acc.vol += ms;
+                    else if (name === "volGrid") { acc.vol += ms; acc.volGrid += ms; }
+                    else if (name === "vol") { acc.vol += ms; acc.volMarch += ms; }
                     else if (name === "rcPrep") { acc.rc += ms; acc.prep += ms; }
                     else if (name === "rcFill") { acc.rc += ms; acc.fill += ms; }
                     else if (name === "rcMerge") { acc.rc += ms; acc.merge += ms; }

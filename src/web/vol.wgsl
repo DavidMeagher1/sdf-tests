@@ -216,6 +216,7 @@ fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32, gain: f32) ->
                 cur_occ = delta;
             }
             acc = cur_base * mix(vec3f(1.0), volTint(mat, gain), clamp(cur_occ, 0.0, 1.0));
+            if (max(acc.r, max(acc.g, acc.b)) <= 0.0) { break; }
             vis = ratio;
         }
         if (vis <= 0.0) { break; }
@@ -289,6 +290,7 @@ fn volGridMain(@builtin(global_invocation_id) gid: vec3u) {
         var max_t: f32;
         var dist: f32;
         var att = 1.0;
+        var lightInRange = true;
         if (isDir) {
             l = normalize(light.posDir.xyz);
             max_t = light.params.x;
@@ -300,6 +302,11 @@ fn volGridMain(@builtin(global_invocation_id) gid: vec3u) {
             max_t = min(dist, light.params.x);
             let w = clamp(1.0 - dist * light.color.w, 0.0, 1.0);
             att = w * w / max(dist * dist + 0.25, 0.01);
+            if (att <= 0.0) { lightInRange = false; }
+        }
+        if (!lightInRange) {
+            volGrid[slotBase + i] = vec4f(1.0, 0.0, 0.0, 0.0);
+            continue;
         }
         let sharpness = coneSharpness(isDir, dist, light.params.y);
         let t = bounceConeTint(p, l, max_t, sharpness, gain);

@@ -510,7 +510,7 @@ fn reflVolumetric(ro: vec3f, rd: vec3f, t_end: f32) -> vec4f {
     let sigmaS = density * max(VP.misc.y, 0.0);
     let sigmaT = density * max(VP.misc.x, 0.0);
     let albedo = max(VP.medium.rgb, vec3f(0.0));
-    let steps = 8u;
+    let steps = 4u;
     let dt = t_end / f32(steps);
     var trans = 1.0;
     var scatter = vec3f(0.0);
