@@ -12,6 +12,7 @@ pub const raymarch_shader = @embedFile("web/shader.wgsl");
 pub const rc_shader = @embedFile("web/rc.wgsl");
 pub const comp_shader = @embedFile("web/comp.wgsl");
 pub const refl_shader = @embedFile("web/refl.wgsl");
+pub const vol_shader = @embedFile("web/vol.wgsl");
 pub var print_buffer: [1024 * 1024]u8 = undefined;
 
 const allocator = std.heap.wasm_allocator;
@@ -166,6 +167,14 @@ export fn refl_shader_ptr() [*]const u8 {
 
 export fn refl_shader_len() usize {
     return refl_shader.len;
+}
+
+export fn vol_shader_ptr() [*]const u8 {
+    return vol_shader.ptr;
+}
+
+export fn vol_shader_len() usize {
+    return vol_shader.len;
 }
 
 export fn _set_rc(w0: u32, h0: u32, az0: u32, pol0: u32, levels: u32, t0: f32) void {

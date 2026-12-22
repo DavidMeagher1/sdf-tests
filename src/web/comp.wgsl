@@ -3,14 +3,16 @@
 // reflections on every primary hit layer. Reflections use a quarter-resolution
 // receiver-aware resolve per layer (so surfaces seen through transparent
 // objects keep their reflections); probes and RC indirect remain layer-0 only.
-// Linear output, clamped to 0-1, no tone mapping.
+// Volumetric lighting is a quarter-res raymarched buffer (in-scatter rgb,
+// view transmittance a) applied last. Linear output, clamped to 0-1, no tone
+// mapping.
 
 const MAX_HITS: u32 = 6u;
 
 struct CompGlobals {
     rcOn: u32,
     reflOn: u32,
-    _pad1: u32,
+    volOn: u32,
     _pad2: u32,
 };
 
@@ -27,6 +29,7 @@ struct Material {
 @group(0) @binding(4) var<storage, read> materials: array<Material>;
 @group(0) @binding(5) var<uniform> G: CompGlobals;
 @group(0) @binding(6) var<storage, read> reflBuf: array<vec4f>;
+@group(0) @binding(7) var<storage, read> volBuf: array<vec4f>;
 
 struct VertexOut {
     @builtin(position) pos: vec4f,
@@ -65,8 +68,7 @@ fn tapRefl(layerBase: u32, q: u32, curPos: vec3f, curN: vec3f, curMat: u32) -> v
     return vec4f(0.0);
 }
 
-fn resolveReflection(layer: u32, layerSize: u32, curPos: vec3f, curN: vec3f, curMat: u32, tapQ: vec4u, tapW: vec4f) -> vec3f {
-    let layerBase = layer * layerSize;
+fn resolveReflection(layer: u32, layerSize: u32, curPos: vec3f, curN: vec3f, curMat: u32, tapQ: vec4u, tapW: vec4f) -> vec3f {    let layerBase = layer * layerSize;
     let t0 = tapRefl(layerBase, tapQ.x, curPos, curN, curMat);
     let t1 = tapRefl(layerBase, tapQ.y, curPos, curN, curMat);
     let t2 = tapRefl(layerBase, tapQ.z, curPos, curN, curMat);
@@ -85,6 +87,28 @@ fn resolveReflection(layer: u32, layerSize: u32, curPos: vec3f, curN: vec3f, cur
         return vec3f(0.0);
     }
     return r0.rgb;
+}
+
+fn sampleVolBuf(pix: vec2i, dims: vec2u) -> vec4f {
+    let vw = (dims.x + 3u) / 4u;
+    let vh = (dims.y + 3u) / 4u;
+    let ux = (f32(pix.x) + 0.5) * 0.25 - 0.5;
+    let uy = (f32(pix.y) + 0.5) * 0.25 - 0.5;
+    let x0 = i32(floor(ux));
+    let y0 = i32(floor(uy));
+    let fx = ux - f32(x0);
+    let fy = uy - f32(y0);
+    let hx0 = min(max(u32(clamp(x0, 0, i32(vw) - 1)), 0u), vw - 1u);
+    let hx1 = min(max(u32(clamp(x0 + 1, 0, i32(vw) - 1)), 0u), vw - 1u);
+    let hy0 = min(max(u32(clamp(y0, 0, i32(vh) - 1)), 0u), vh - 1u);
+    let hy1 = min(max(u32(clamp(y0 + 1, 0, i32(vh) - 1)), 0u), vh - 1u);
+    let c00 = volBuf[hx0 + hy0 * vw];
+    let c10 = volBuf[hx1 + hy0 * vw];
+    let c01 = volBuf[hx0 + hy1 * vw];
+    let c11 = volBuf[hx1 + hy1 * vw];
+    let top = mix(c00, c10, fx);
+    let bot = mix(c01, c11, fx);
+    return mix(top, bot, fy);
 }
 
 @fragment
@@ -137,6 +161,10 @@ fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
                 col += a.w * r;
             }
         }
+    }
+    if (G.volOn != 0u) {
+        let v = sampleVolBuf(pix, dims);
+        col = col * clamp(v.a, 0.0, 1.0) + max(v.rgb, vec3f(0.0));
     }
     return vec4f(clamp(max(col, vec3f(0.0)), vec3f(0.0), vec3f(1.0)), 1.0);
 }
