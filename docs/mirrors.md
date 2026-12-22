@@ -27,15 +27,21 @@ that made objects look unlit:
   and the 0.12 diffuse ambient. Hit radiance is no longer opacity-scaled. Same
   geometry/technique references as `docs/reflections.md` (single ray through
   the sparse-brick tracer, Karis `envBRDFApprox`).
-- **Second bounce**: when the first hit is an opaque metal (`alpha >= 0.99`,
-  `metallic > 0.5`, layer 0), one more ray is traced from the hit along its
-  specular reflection (same brick tracer, 24-unit range) and weighted by
-  `envBRDFApprox`; secondary hits use direct shading only (no recursion). This
-  lets a mirror sphere, gold sphere or steel surface seen in a wall mirror show
-  a lit room reflection instead of a black ball. Dielectric glossy surfaces
-  (ceramic cube, glass) are single-bounce only: their weak Fresnel second
-  bounce was traced through the coarse brick field and produced jagged
-  contact/bevel speckles on the ceramic cube in the mirror, and cost extra.
+- **Bounded world-space bounce loop** (`cd640ef`): every reflection ray is
+  treated like a fresh camera ray. The loop runs up to `MAX_SPEC_BOUNCES = 3`
+  specular bounces (the primary camera-to-mirror reflection is bounce 1):
+  each ray does the alpha thin-shell trace (up to 6 surfaces, translucent
+  layers do not consume a bounce), shades every hit with the full direct PBR
+  model (`shadeHitRadiance`), and tracks the strongest specular child along the
+  ray (`child_tp = throughput * trans * alpha * envBRDFApprox(F0, roughness,
+  NdotV)`). After the ray finishes, that child becomes the next ray if its
+  weight is at least `MIN_BOUNCE_WEIGHT = 0.05`, otherwise tracing stops.
+  This replaces the old special-cased "opaque metals only" single extra ray,
+  so curved mirrors/glass/ceramic can recurse up to the bounce budget. RC
+  indirect is still not sampled at secondary hits: the app RC probes are
+  screen-space snapshots anchored to primary G-buffer surfaces, not a
+  world-space probe grid; a world-space RC lookup would need a probe layout
+  change (documented limitation).
 - Trace result now returns hit position/normal/material; shading happens in
   `reflMain`. RC bounce source in `src/web/rc.wgsl` is unchanged (still
   opacity-scaled diffuse+emission).
@@ -138,11 +144,31 @@ second bounce opaque metals only, alpha-aware thin-shell rays):
   `test.reflect.zig` tests).
 - Browser console: no errors; `shaderLog` empty.
 
+### Bounce loop (`cd640ef`)
+
+- Mirrors close camera (whole view mirror), 4 samples: 43.5-52.1 fps, total
+  GPU 20.32-22.61 ms, refl 7.08-8.45 ms, rc 7.14-8.32 ms. Single-bounce
+  baseline was 50.9-57.5 fps, total 17.24-20.19 ms, refl 4.65-5.44 ms.
+- Gallery default, 5 samples: 51.2-58.7 fps, total GPU 15.99-17.24 ms, refl
+  8.39-9.24 ms, rc 1.70-1.97 ms. Before the bounce loop: 66.6-76.0 fps, refl
+  4.85-5.77 ms. Dielectric glossy surfaces (F0 0.04-0.13) also spawn bounces
+  above the 0.05 threshold, so most of the scene pays the extra ray/shading.
+- Visual check with the bounce loop: reflected ceramic cube is smooth at the
+  0.10 m voxel / hit epsilon 0.035 / shadow offset 0.08 settings (the old
+  dielectric-bounce contact speckles do not return); mirror sphere and gold
+  sphere now show nested reflected reflections.
+
 ## Limitations
 
-- At most two mirror bounces, and the second only for layer-0 opaque metals;
-  the second hit has no further reflection and no RC indirect. Alpha
-  continuation chains up to 6 surfaces deep.
+- Up to 3 specular bounces per reflection pixel (`MAX_SPEC_BOUNCES = 3`,
+  primary reflection included; child weight cutoff 0.05); translucent layers
+  along a ray chain up to 6 surfaces deep and do not count as bounces. WGSL
+  has no recursion, so the loop unrolls the path iteratively and follows only
+  the strongest specular child per bounce (single-path, not a full BSDF
+  branch).
+- No RC indirect at secondary hits yet (RC probes are screen-space anchored).
+  Direct shading + emission + 0.12 diffuse ambient are evaluated at every
+  bounce with brick cone shadows.
 - Brick resolution is still 0.10 m (limited by `BRICK_MAP_CELLS` / `MAX_DIM`):
   sub-0.1 m contacts (like the 0.08 m torus-floor gap) are close to the
   resolve limit; moving contacts or smaller objects need either finer bricks
