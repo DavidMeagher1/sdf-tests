@@ -49,6 +49,36 @@ reflection pass is the worst-case full-screen fill.
   (material 22 at top of back mirror, intensity 70 × light_scale, range 16,
   radius 0.2) + warm fill point (material 8, intensity 16 × light_scale).
 
+## Optimization update: importance gate + half-resolution reflection
+
+After `docs/reflections-perf-research.md`, two reflection-pass changes landed
+on `feature/mirror-improvements`:
+
+- Receiver importance gate (`REFL_IMPORTANCE_MIN = 0.012`): matte walls/floor
+  (material 20), backdrop (21), rough low-F0 receivers skip the trace and use
+  `fenv * skyRadiance(R)`; per-hit weight below 0.006 keeps only emission +
+  ambient. Back-of-room view dropped `refl` from 10.9-12.1 to 7.5-8.3 ms
+  before the half-res change.
+- Half-resolution reflection pass (`17c7e60`): `reflMain` traces one ray per
+  2x2 full-res block (top-left receiver) into a half-size `reflBuf`;
+  `comp.wgsl` resolves at full res with a receiver-aware 4-tap bilateral
+  filter (material equality, normal dot > 0.85, receiver position < 0.75 m).
+  Geometry/primary/shadow/RC/composite stay full res; reflection edges are
+  slightly softer (screenshot visually unchanged at normal scale).
+
+Stress hall n=3 (720x480, scale 1, one tab, 4 samples each; drift with load):
+
+| view | before half-res | after gate + half-res |
+|---|---|---|
+| default full mirror `(0,2.7,-4.15)` | 41.4-48.1 fps, total 19.9-22.7 ms, refl 8.5-10.0 | 52.3-69.0 fps, total 13.8-19.1 ms, refl 2.9-3.8, rc 5.1-8.1, shadow 2.4-3.0 |
+| back of room `(0,4.85,10.2)` | 39.8-44.2 fps, total 22.3-25.6 ms, refl 10.9-12.1 | 64.5-67.6 fps, total 14.1-15.0 ms, refl 2.8-3.1, rc 3.7-4.0, shadow 3.3-3.4 |
+| gallery `/web/` (app) | 51.2-58.7 fps, refl 8.4-9.2 | 69.5-84.1 fps, total 11.2-12.4, refl 3.2-3.7 |
+
+Reflection pass is no longer the dominant bucket on full-screen mirror views;
+RC (~5-8 ms on mirrors/stress) and the half-res shadow pass (~2-3 ms) now set
+the ceiling. Gallery is 70-84 fps, stress default ~65-69 on clean samples
+(dips under GPU load), back-of-room 65-68.
+
 ## Camera position sensitivity (back of room worst case)
 
 Moving the fly camera changes fps noticeably; reproduced at n=3 (4 samples
