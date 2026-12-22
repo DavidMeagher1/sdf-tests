@@ -217,7 +217,8 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   composite 0.52-0.59 ms) vs 4.52-6.09 ms off (composite ~0.07 ms). Host tests
   55/55 pass; no console errors at default, `?rc=0`, custom RC params and
   `?scale=0.5`. Shadowed bounce source not yet validated against an
-  independent brute-force reference; edge residual remains open.
+  independent brute-force reference; contact-edge residual accepted as a
+  documented minor limitation (`docs/shadow-lab.md`).
 
 ## M8: Dim gallery main scene with fly controls (done, feature branch)
 
