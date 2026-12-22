@@ -266,12 +266,16 @@ fn buildScene() !void {
             const z = (fj - (nf - 1.0) * 0.5) * spacing;
             const phase = (fi * 7.0 + fj * 13.0) * 0.37;
             const mat = grid_mats[@intCast((i * 3 + j * 5 + i * j) % grid_mats.len)];
-            const kind = (i + j * 2) % 4;
+            const kind = (i + j * 2) % 8;
             const rest_h: f32 = switch (kind) {
                 0 => 0.45,
                 1 => 0.20,
                 2 => 0.45,
-                else => 0.55,
+                3 => 0.55,
+                4 => 0.50,
+                5 => 0.42,
+                6 => 0.42,
+                else => 0.45,
             };
             const lift: f32 = 2.6 * (0.5 + 0.5 * @sin(fi * 1.9 + fj * 2.7));
             const base = [3]f32{ x, -0.5 + rest_h + lift, z };
@@ -280,7 +284,11 @@ fn buildScene() !void {
                 0 => .{ .material = mat, .centroid = base, .shape = .{ .ellipsoid = .{ .radii = @splat(0.45) } } },
                 1 => .{ .material = mat, .centroid = base, .shape = .{ .toroid = .{ .major_radius = 0.30, .minor_radius = 0.17 } } },
                 2 => .{ .material = mat, .centroid = base, .shape = .{ .orthotope = .{ .half = .{ 0.34, 0.34, 0.34 }, .round = 0.10 } } },
-                else => .{ .material = mat, .centroid = base, .shape = .{ .orthoplex = .{ .radius = 0.55 } } },
+                3 => .{ .material = mat, .centroid = base, .shape = .{ .orthoplex = .{ .radius = 0.55 } } },
+                4 => .{ .material = mat, .centroid = base, .shape = .{ .cylinder = .{ .half_axis = .{ 0.0, 0.26, 0.0 }, .radius_a = 0.24, .radius_b = 0.24, .round = 0.24 } } }, // capsule
+                5 => .{ .material = mat, .centroid = base, .shape = .{ .cylinder = .{ .half_axis = .{ 0.0, 0.42, 0.0 }, .radius_a = 0.34, .radius_b = 0.0, .round = 0.0 } } }, // cone
+                6 => .{ .material = mat, .centroid = base, .shape = .{ .cylinder = .{ .half_axis = .{ 0.0, 0.32, 0.0 }, .radius_a = 0.28, .radius_b = 0.10, .round = 0.10 } } }, // rounded cone
+                else => .{ .material = mat, .centroid = base, .shape = .{ .cylinder = .{ .half_axis = .{ 0.0, 0.42, 0.0 }, .radius_a = 0.25, .radius_b = 0.25, .round = 0.03 } } }, // cylinder
             };
             try scene.tree_3d.append(allocator, node);
             const idx: sdf.Index = @intCast(scene.tree_3d.items.items.len - 1);
