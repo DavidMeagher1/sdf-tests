@@ -21,10 +21,18 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    sparse-brick radiance interval tracer as RC (Sannikov screen-space RC
    tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field +
    gradient normal, hit epsilon 0.06).
-   - Hit: source radiance = `emission + shadowedDirectDiffuse` using the same
-     sparse-brick cone shadow test (24 steps, per-light source sizes,
-     closest-occluder tint) as direct/RC shadows; `diffuse = base * (1 -
-     metallic)`.
+   - Hit: direct PBR shading of the hit surface using the same model as
+     `shadeDeferred` (`docs/materials.md`): Lambert diffuse on `base * (1 -
+     metallic)`, GGX direct specular with Schlick/Fresnel, cone-shadowed and
+     tinted direct lights (24 sparse-brick steps, per-light source sizes,
+     closest-occluder tint), emission, and the 0.12 diffuse ambient. Hit
+     radiance is not opacity-scaled (unlike the RC bounce source), so the
+     mirror shows lit surfaces including metals and translucent objects.
+   - Second bounce (feature/mirror-improvements): if the hit material is
+     reflective (metallic > 0.5 or roughness <= 0.15), one more ray is traced
+     from the hit along its specular reflection and weighted by the same
+     `envBRDFApprox`; secondary hits use direct shading only (no further
+     recursion).
    - Miss: sky radiance in the reflection direction (same dark gradient family
      as the direct sky).
 4. Roughness approximation: blend the traced radiance toward the sky radiance
@@ -33,8 +41,9 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    `envBRDFApprox(F0, roughness, NdotV)`.
 
 No multi-ray glossy lobe, no prefiltered environment map, no temporal
-accumulation, no secondary reflected/indirect radiance at the hit. This is a
-single-bounce mirror trace with a cheap rough-lobe fallback.
+accumulation, and no indirect/RC sampling at the hit. This is a mirror trace
+with at most two bounces (second bounce only for reflective hits, direct
+shading only) plus a cheap rough-lobe fallback.
 
 ## Files
 
@@ -110,11 +119,13 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
 
 - Single mirror ray per pixel; rough reflections are approximated by a
   sky-radiance blend, not a multi-ray GGX lobe or prefiltered environment.
-- Reflected hit radiance includes direct + emission only: no RC indirect or
-  reflected reflections at the hit (single bounce); RC itself does not include
-  specular indirect.
-- Layer-0 only; no alpha/thin-shell see-through for reflection rays (first
-  brick hit is treated as opaque diffuse/emissive surface).
+- Reflected hit radiance includes direct + emission + diffuse ambient only:
+  no RC indirect at the hit. Mirrors can add one secondary specular bounce for
+  reflective hits, but that secondary hit uses direct shading only (no third
+  bounce) and RC itself does not include specular indirect.
+- Layer-0 only; thin-shell transmission through hit surfaces (glass windows,
+  translucent objects) is not continued for reflection rays — the lit surface
+  is shaded directly instead.
 - `ior` is stored/reserved but unused; no refraction or dielectric
   transmission yet.
 - Sky fallback is the simple dark gradient; no real environment/IBL or
