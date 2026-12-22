@@ -39,7 +39,9 @@ fn compMain(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let idx = px + py * dims.x;
     let scene = textureLoad(scene_tex, vec2i(i32(px), i32(py)), 0).rgb;
     let ind = rc_buf[CG.info.x + idx].rgb;
-    let emi = select(vec3f(0.0), rc_buf[CG.info.z + idx].rgb, CG.flags.x != 0u);
+    // Direct scene shading already includes material emission (weighted by
+    // alpha); do not add the old emission term again.
+    let emi = vec3f(0.0);
     let refInd = rc_buf[CG.info.w + idx].rgb;
     let vmode = CG.info.y;
     var c = scene;

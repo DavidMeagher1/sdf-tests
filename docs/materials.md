@@ -118,6 +118,35 @@ Open for later branches: environment/screen-space/ray-traced reflections,
 indirect specular on RC/reflections, placing metallic materials 13/14 once
 reflections exist, emission-aware reflections, and material authoring/UI.
 
+## Stress material diversity (`feature/stress-material-diversity`)
+
+The stress pages now use the full 18-material palette instead of default
+dielectrics/translucents only:
+
+- `src/stress.zig`: 18 material records matching the app (translucent
+  colors, floor, lights, emissive 10-12, steel 13, gold 14, glossy ceramic
+  15, translucent blue metal 16, translucent warm emitter 17);
+  `grid_mats = { 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 }`.
+- `src/rc3dstress.zig`: same 18-material palette/rotation; emitters 10-12
+  carry `emission = albedo * 1.5`, 17 carries its own translucent emission.
+- `src/rc3dstress/rc.wgsl`: emission now reads `material.emission`, diffuse
+  uses `albedo * (1 - metallic)`, and source radiance is scaled by opacity
+  (`opacity * (emission + diffuse * unshadowed direct)`), matching app
+  material semantics. `resolveMain`/`refResolveMain` weight indirect diffuse by
+  diffuse color and opacity; emitter-hit counters detect nonzero emission.
+- `src/rc3dstress/composite.wgsl`: no separate emission add — direct scene
+  shading now includes material emission, avoiding double counting.
+
+Measured after the change (720x480, scale 1, one visible tab):
+
+- `/stress/?n=8`: 120 fps. `/stress/?n=32`: overview 103.1-120 fps, closeup
+  72.9-77.5 fps; no console errors.
+- `/rc3dstress/?scene=dim`: 120 fps, GPU 7.14 ms (one run); `?n=32&view=close`:
+  58.1-65.3 fps, GPU 15.01 ms; no console errors.
+- `/rc3dstress/?ramp=1&hold=1200`: completed all 10 steps to n=32 without halt;
+  n=32 avg 97.9 fps, worst 15.2 ms, GPU 9.96 ms (bricks 1458+1254).
+- Host tests 61/61 (`zig build test`).
+
 ## Notes for syncing `stress-tests`
 
 `src/shadowlab/lab.wgsl`, `src/rc3dstress/rc.wgsl`, `src/rc3dstress/composite.wgsl`

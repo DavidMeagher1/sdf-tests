@@ -1121,3 +1121,18 @@ Limitations: single mirror bounce, direct+emission hit source only, rough =
 sky blend, layer-0 only, ior reserved/unused, simple sky fallback, no
 temporal accumulation.
 
+
+## 20. Stress material diversity (`feature/stress-material-diversity`)
+
+`src/stress.zig` and `src/rc3dstress.zig` now use the full 18-material palette
+and `grid_mats = {0,1,5,6,7,15,13,14,16,17}`, so the grid mixes translucent
+dielectrics, steel/gold/metallic, glossy ceramic, emissive orbs, translucent
+metal and translucent emitter. `src/rc3dstress/rc.wgsl` reads
+`material.emission`, uses diffuse `albedo*(1-metallic)` and opacity-scaled
+bounce source radiance, weights resolve/reference-resolve by diffuse*opacity,
+and detects emitter hits by nonzero emission; `composite.wgsl` drops the old
+duplicate emission add since direct shading already includes it. Measured:
+`/stress/?n=8` 120 fps, n=32 overview 103.1-120 fps, closeup 72.9-77.5 fps;
+`/rc3dstress/?scene=dim` 120 fps / GPU 7.14 ms, closeup 58.1-65.3 fps / GPU
+15.01 ms, ramp n=32 done avg 97.9 fps / worst 15.2 ms / GPU 9.96 ms; 61/61
+tests, no console errors. Details in `docs/materials.md`.

@@ -97,17 +97,12 @@ const MIN_STEP_BRICK: f32 = 0.035;
 const PROBE_OFFSET: f32 = 0.10;
 const MAX_INTERVAL_ITERS: u32 = 128u;
 const MAX_CELL_SKIPS: u32 = 128u;
-const EMIT_FIRST: u32 = 10u;
-const EMIT_LAST: u32 = 12u;
-const EMIT_STRENGTH: f32 = 1.5;
 const REF_SPP_MAX: f32 = 256.0;
 
 fn materialEmission(mat: u32) -> vec3f {
     let matCount = arrayLength(&materials);
-    if (mat >= EMIT_FIRST && mat <= EMIT_LAST && mat < matCount) {
-        return materials[mat].albedo.rgb * EMIT_STRENGTH;
-    }
-    return vec3f(0.0);
+    let m = materials[min(mat, matCount - 1u)];
+    return max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
 }
 
 fn sampleBrickGrad(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> vec4f {
@@ -158,7 +153,10 @@ fn sampleBrickMat(slot: u32, fp: vec3f, cell3: vec3u) -> u32 {
 // is unshadowed for bounce rays (shadowed direct remains in the app shader).
 fn sourceRadianceStress(p: vec3f, n: vec3f, mat: u32, source_mode: u32) -> vec3f {
     let matCount = arrayLength(&materials);
-    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let m = materials[min(mat, matCount - 1u)];
+    let base = max(m.albedo.rgb, vec3f(0.0));
+    let opacity = clamp(m.albedo.a, 0.0, 1.0);
+    let diffuseColor = base * (1.0 - clamp(m.params.x, 0.0, 1.0));
     var emission = vec3f(0.0);
     if (source_mode != 2u) {
         emission = materialEmission(mat);
@@ -197,7 +195,7 @@ fn sourceRadianceStress(p: vec3f, n: vec3f, mat: u32, source_mode: u32) -> vec3f
             }
         }
     }
-    return emission + albedo * lit;
+    return opacity * (emission + diffuseColor * lit);
 }
 
 struct TraceRes {
@@ -399,7 +397,8 @@ fn fillMain(@builtin(global_invocation_id) gid: vec3u) {
         atomicAdd(&counters[0], 1u);
         if (res.hit) {
             atomicAdd(&counters[1], 1u);
-            if (res.mat >= EMIT_FIRST && res.mat <= EMIT_LAST) {
+            let em = materialEmission(res.mat);
+            if (em.r + em.g + em.b > 0.0001) {
                 atomicAdd(&counters[2], 1u);
             }
         }
@@ -600,12 +599,16 @@ fn resolveMain(@builtin(global_invocation_id) gid: vec3u) {
     let n = gn.xyz;
     let mat = bitcast<u32>(gn.w);
     let matCount = arrayLength(&materials);
-    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let m = materials[min(mat, matCount - 1u)];
+    let diffuse = max(m.albedo.rgb, vec3f(0.0)) * (1.0 - clamp(m.params.x, 0.0, 1.0));
+    let opacity = clamp(m.albedo.a, 0.0, 1.0);
     let px = vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
     let depth = cameraDepth(pos);
     let ind = sampleProbeIrr(pos, n, px, depth);
-    rc_buf[outIdx] = vec4f(max(albedo * ind, vec3f(0.0)), 1.0);
-    rc_buf[emiIdx] = vec4f(materialEmission(mat), 1.0);
+    rc_buf[outIdx] = vec4f(max(opacity * diffuse * ind, vec3f(0.0)), 1.0);
+    // Direct scene shading already includes material emission; composite no
+    // longer adds a separate emission term (avoid double counting).
+    rc_buf[emiIdx] = vec4f(0.0, 0.0, 0.0, 1.0);
 }
 
 fn hemisphereDir(n: vec3f, u1: f32, u2: f32) -> vec3f {
@@ -670,8 +673,10 @@ fn refResolveMain(@builtin(global_invocation_id) gid: vec3u) {
     let gn = gbuf[base + 1u];
     let mat = bitcast<u32>(gn.w);
     let matCount = arrayLength(&materials);
-    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let m = materials[min(mat, matCount - 1u)];
+    let diffuse = max(m.albedo.rgb, vec3f(0.0)) * (1.0 - clamp(m.params.x, 0.0, 1.0));
+    let opacity = clamp(m.albedo.a, 0.0, 1.0);
     let acc = rc_buf[RG.aux.z + idx];
     let ind = acc.rgb / max(acc.a, 1.0);
-    rc_buf[outIdx] = vec4f(max(albedo * ind, vec3f(0.0)), 1.0);
+    rc_buf[outIdx] = vec4f(max(opacity * diffuse * ind, vec3f(0.0)), 1.0);
 }

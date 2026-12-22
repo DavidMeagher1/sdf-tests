@@ -68,20 +68,31 @@ const Obj = struct {
     cut: ?sdf.Index = null,
 };
 
+// Diverse stress palette mirroring the app's 18 material records: translucent
+// dielectrics, metals, glossy ceramic, emissive orbs, translucent metal and
+// translucent emitter (docs/materials.md, stress diversity branch).
 const materials = [_]encode.Material{
-    .{ .albedo = .{ 0.90, 0.45, 0.25, 0.3 } }, // orange, translucent
-    .{ .albedo = .{ 0.20, 0.65, 0.75, 0.3 } }, // teal, cut interior
-    .{ .albedo = .{ 0.35, 0.35, 0.38, 0.6 } }, // floor, translucent gray
-    .{ .albedo = .{ 1.00, 0.95, 0.85, 1.0 } }, // directional light: warm white
-    .{ .albedo = .{ 0.55, 0.65, 1.00, 1.0 } }, // point light: cool blue
-    .{ .albedo = .{ 0.75, 0.35, 0.85, 0.45 } }, // purple, translucent
-    .{ .albedo = .{ 0.35, 0.80, 0.40, 0.75 } }, // green, translucent
-    .{ .albedo = .{ 0.95, 0.85, 0.30, 0.9 } }, // yellow, nearly opaque
-    .{ .albedo = .{ 1.00, 0.50, 0.35, 1.0 } }, // point light: warm orange
-    .{ .albedo = .{ 0.40, 1.00, 0.75, 1.0 } }, // point light: mint
+    .{ .albedo = .{ 0.90, 0.45, 0.25, 0.3 }, .params = .{ 0.0, 0.65, 0.50, 1.5 } }, // 0 orange, translucent
+    .{ .albedo = .{ 0.20, 0.65, 0.75, 0.3 }, .params = .{ 0.0, 0.55, 0.50, 1.5 } }, // 1 teal, cut interior
+    .{ .albedo = .{ 0.35, 0.35, 0.38, 0.6 }, .params = .{ 0.0, 0.42, 0.50, 1.5 } }, // 2 floor, translucent gray
+    .{ .albedo = .{ 1.00, 0.95, 0.85, 1.0 } }, // 3 directional light: warm white
+    .{ .albedo = .{ 0.55, 0.65, 1.00, 1.0 } }, // 4 point light: cool blue
+    .{ .albedo = .{ 0.75, 0.35, 0.85, 0.45 }, .params = .{ 0.0, 0.45, 0.55, 1.5 } }, // 5 purple, translucent
+    .{ .albedo = .{ 0.35, 0.80, 0.40, 0.75 }, .params = .{ 0.0, 0.70, 0.50, 1.5 } }, // 6 green, translucent
+    .{ .albedo = .{ 0.95, 0.85, 0.30, 0.9 }, .params = .{ 0.0, 0.30, 0.60, 1.5 } }, // 7 yellow, nearly opaque
+    .{ .albedo = .{ 1.00, 0.50, 0.35, 1.0 } }, // 8 point light: warm orange
+    .{ .albedo = .{ 0.40, 1.00, 0.75, 1.0 } }, // 9 point light: mint
+    .{ .albedo = .{ 1.00, 0.50, 0.16, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 1.00, 0.50, 0.16, 1.5 } }, // 10 emissive warm
+    .{ .albedo = .{ 0.16, 0.62, 1.00, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 0.16, 0.62, 1.00, 1.5 } }, // 11 emissive cyan
+    .{ .albedo = .{ 0.25, 0.95, 0.22, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 0.25, 0.95, 0.22, 1.5 } }, // 12 emissive green
+    .{ .albedo = .{ 0.72, 0.75, 0.80, 1.0 }, .params = .{ 1.0, 0.28, 0.50, 1.5 } }, // 13 brushed steel (metallic)
+    .{ .albedo = .{ 1.00, 0.72, 0.28, 1.0 }, .params = .{ 1.0, 0.18, 0.50, 1.5 } }, // 14 gold (metallic)
+    .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
+    .{ .albedo = .{ 0.40, 0.62, 0.95, 0.45 }, .params = .{ 1.0, 0.16, 0.50, 1.5 } }, // 16 translucent blue metal
+    .{ .albedo = .{ 1.00, 0.35, 0.25, 0.45 }, .params = .{ 0.0, 0.60, 0.50, 1.5 }, .emission = .{ 1.00, 0.35, 0.25, 1.4 } }, // 17 translucent warm emitter
 };
 
-const grid_mats = [_]u32{ 0, 1, 5, 6, 7 };
+const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 };
 
 export fn shader_ptr() [*]const u8 {
     return raymarch_shader.ptr;

@@ -300,3 +300,20 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   10.16 ms), rc3dstress closeup 53.9-62.2 fps, dim 114.7-118.1 fps; `/web/`
   final run 90.4-104.4 fps (GPU 8.52-10.03 ms, refl 1.51-1.77 ms; earlier
   feature run 106.6-120 fps). No console errors; 61/61 tests on `stress-tests`.
+
+## M12: Stress material diversity (stress-tests branch)
+
+- `src/stress.zig` and `src/rc3dstress.zig` use the full 18-material palette
+  (translucent colors, steel/gold/metallic, glossy ceramic, emissive orbs,
+  translucent metal 16, translucent emitter 17) and
+  `grid_mats = {0,1,5,6,7,15,13,14,16,17}`.
+- `src/rc3dstress/rc.wgsl`: emission from `material.emission`, diffuse
+  `albedo*(1-metallic)`, opacity-scaled bounce source, diffuse+opacity
+  weighted resolve/reference resolve, emission-based hit counters.
+  `src/rc3dstress/composite.wgsl` no longer adds a duplicate emission term
+  (direct scene already includes it).
+- Measured: `/stress/?n=8` 120 fps; n=32 overview 103.1-120 fps, closeup
+  72.9-77.5 fps; `/rc3dstress/?scene=dim` 120 fps / GPU 7.14 ms;
+  `?n=32&view=close` 58.1-65.3 fps / GPU 15.01 ms; ramp to n=32 completed
+  (avg 97.9 fps, worst 15.2 ms, GPU 9.96 ms). Host tests 61/61; no console
+  errors.
