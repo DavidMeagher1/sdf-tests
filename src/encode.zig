@@ -21,8 +21,15 @@ pub const kind = enum(u32) {
     bvh_leaf = 13,
 };
 
+// PBR-style material record shared with WGSL (48 bytes, three vec4s):
+//   albedo:   base/diffuse color rgb, a = thin-shell opacity/alpha (existing)
+//   params:   metallic, roughness, specular (dielectric F0 scale), ior
+//   emission: emissive color rgb, a = strength (radiance = rgb * strength)
+// Fields after albedo have defaults so existing material lists keep working.
 pub const Material = extern struct {
     albedo: [4]f32,
+    params: [4]f32 = .{ 0.0, 0.7, 0.5, 1.5 },
+    emission: [4]f32 = .{ 1.0, 1.0, 1.0, 0.0 },
 };
 
 pub const Instr = extern struct {

@@ -45,7 +45,8 @@ var camera: Camera = .{
 
 const GRID_N: u32 = 10;
 const GRID_SPACING: f32 = 1.8;
-const LIGHT_SCALE_DEFAULT: f32 = 0.25;
+const LIGHT_SCALE_DEFAULT: f32 = 0.15;
+const EMIT_STRENGTH: f32 = 1.5;
 
 const Obj = struct {
     idx: sdf.Index,
@@ -57,6 +58,10 @@ const Obj = struct {
 var scene: sdf.Scene = undefined;
 var program: []encode.Instr = &.{};
 var objs: std.ArrayList(Obj) = .empty;
+var orb_idx = [10]sdf.Index{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+var extra_orb_base = [7][3]f32{
+    .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 },
+};
 var point_lights = [3]sdf.Index{ 0, 0, 0 };
 var grid_scale: f32 = 1.0;
 var scene_extent: f32 = 0.0;
@@ -93,20 +98,30 @@ export fn light_scale_get() f32 {
     return light_scale;
 }
 
+// Materials (docs/materials.md): albedo RGB + thin-shell alpha, PBR params
+// (metallic, roughness, specular, ior), optional emission RGB + strength.
 const materials = [_]encode.Material{
-    .{ .albedo = .{ 0.90, 0.45, 0.25, 0.3 } }, // 0 orange, translucent
-    .{ .albedo = .{ 0.20, 0.65, 0.75, 0.3 } }, // 1 teal, cut interior
-    .{ .albedo = .{ 0.35, 0.35, 0.38, 0.6 } }, // 2 floor, translucent gray
+    .{ .albedo = .{ 0.90, 0.45, 0.25, 0.3 }, .params = .{ 0.0, 0.65, 0.50, 1.5 } }, // 0 orange, translucent
+    .{ .albedo = .{ 0.20, 0.65, 0.75, 0.3 }, .params = .{ 0.0, 0.55, 0.50, 1.5 } }, // 1 teal, cut interior
+    .{ .albedo = .{ 0.35, 0.35, 0.38, 0.6 }, .params = .{ 0.0, 0.42, 0.50, 1.5 } }, // 2 floor, translucent gray
     .{ .albedo = .{ 1.00, 0.95, 0.85, 1.0 } }, // 3 directional light: warm white
     .{ .albedo = .{ 0.55, 0.65, 1.00, 1.0 } }, // 4 point light: cool blue
-    .{ .albedo = .{ 0.75, 0.35, 0.85, 0.45 } }, // 5 purple, translucent
-    .{ .albedo = .{ 0.35, 0.80, 0.40, 0.75 } }, // 6 green, translucent
-    .{ .albedo = .{ 0.95, 0.85, 0.30, 0.9 } }, // 7 yellow, nearly opaque
+    .{ .albedo = .{ 0.75, 0.35, 0.85, 0.45 }, .params = .{ 0.0, 0.45, 0.55, 1.5 } }, // 5 purple, translucent
+    .{ .albedo = .{ 0.35, 0.80, 0.40, 0.75 }, .params = .{ 0.0, 0.70, 0.50, 1.5 } }, // 6 green, translucent
+    .{ .albedo = .{ 0.95, 0.85, 0.30, 0.9 }, .params = .{ 0.0, 0.30, 0.60, 1.5 } }, // 7 yellow, nearly opaque
     .{ .albedo = .{ 1.00, 0.50, 0.35, 1.0 } }, // 8 point light: warm orange
     .{ .albedo = .{ 0.40, 1.00, 0.75, 1.0 } }, // 9 point light: mint
+    .{ .albedo = .{ 1.00, 0.50, 0.16, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 1.00, 0.50, 0.16, EMIT_STRENGTH } }, // 10 emissive warm
+    .{ .albedo = .{ 0.16, 0.62, 1.00, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 0.16, 0.62, 1.00, EMIT_STRENGTH } }, // 11 emissive cyan
+    .{ .albedo = .{ 0.25, 0.95, 0.22, 1.0 }, .params = .{ 0.0, 1.0, 0.0, 1.5 }, .emission = .{ 0.25, 0.95, 0.22, EMIT_STRENGTH } }, // 12 emissive green
+    .{ .albedo = .{ 0.72, 0.75, 0.80, 1.0 }, .params = .{ 1.0, 0.28, 0.50, 1.5 } }, // 13 brushed steel (metallic)
+    .{ .albedo = .{ 1.00, 0.72, 0.28, 1.0 }, .params = .{ 1.0, 0.18, 0.50, 1.5 } }, // 14 gold (metallic)
+    .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
 };
 
-const grid_mats = [_]u32{ 0, 1, 5, 6, 7 };
+// Metallic 13/14 stay defined for the reflections branch but are not placed
+// in the gallery yet: without reflections they would render diffuse-black.
+const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15 };
 
 export fn shader_ptr() [*]const u8 {
     return raymarch_shader.ptr;
@@ -261,6 +276,44 @@ fn buildScene() !void {
         }
     }
 
+    // Emissive orbs: 3 moving hero orbs (warm / cyan / green) above the centre
+    // plus 7 drifting emitters scattered through the dim gallery.
+    const orb_mats = [_]u32{ 10, 11, 12, 10, 11, 12, 10, 11, 12, 10 };
+    const orb_radii = [_]f32{ 0.46, 0.40, 0.36, 0.36, 0.38, 0.34, 0.38, 0.32, 0.35, 0.33 };
+    var orb_init = [10][3]f32{
+        .{ 0.35, 1.75, -0.45 },
+        .{ -0.85, 1.70, 0.35 },
+        .{ 1.05, 2.15, -0.95 },
+        .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 },
+    };
+    {
+        const he = @max(extent * 0.5, 1.5);
+        const extra_frac = [7][3]f32{
+            .{ -0.62, -0.55, 1.45 },
+            .{ 0.60, -0.50, 1.95 },
+            .{ -0.42, 0.58, 2.15 },
+            .{ 0.64, 0.48, 1.55 },
+            .{ -0.05, -0.72, 2.35 },
+            .{ 0.18, 0.74, 1.30 },
+            .{ -0.72, 0.08, 2.55 },
+        };
+        var k: usize = 0;
+        while (k < 7) : (k += 1) {
+            const p = [3]f32{ extra_frac[k][0] * he, extra_frac[k][2], extra_frac[k][1] * he };
+            extra_orb_base[k] = p;
+            orb_init[3 + k] = p;
+        }
+    }
+    var oi: usize = 0;
+    while (oi < 10) : (oi += 1) {
+        try scene.tree_3d.append(allocator, .{
+            .material = orb_mats[oi],
+            .centroid = orb_init[oi],
+            .shape = .{ .ellipsoid = .{ .radii = @splat(orb_radii[oi]) } },
+        });
+        orb_idx[oi] = @intCast(scene.tree_3d.items.items.len - 1);
+    }
+
     try scene.tree_3d.append(allocator, .{
         .material = 3,
         .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 * light_scale, .angle = 0.07 } },
@@ -371,8 +424,35 @@ export fn _update(time: f32) void {
         }
     }
 
-    const g = grid_scale;
     const t = time;
+    scene.tree_3d.items.items[orb_idx[0]].data.centroid = .{
+        0.35 + 0.75 * @cos(t * 0.55 + 0.4),
+        1.75 + 0.25 * @sin(t * 0.8),
+        -0.45 + 0.55 * @sin(t * 0.4 + 0.2),
+    };
+    scene.tree_3d.items.items[orb_idx[1]].data.centroid = .{
+        -0.85 + 0.55 * @cos(t * 0.5 + 2.0),
+        1.70 + 0.25 * @sin(t * 0.7 + 0.5),
+        0.35 + 0.45 * @sin(t * 0.47 + 1.0),
+    };
+    scene.tree_3d.items.items[orb_idx[2]].data.centroid = .{
+        1.05 + 0.40 * @sin(t * 0.45 + 1.0),
+        2.15 + 0.25 * @cos(t * 0.6),
+        -0.95 + 0.35 * @cos(t * 0.5),
+    };
+    var k: usize = 0;
+    while (k < 7) : (k += 1) {
+        const ph = @as(f32, @floatFromInt(k)) * 1.37 + 0.6;
+        const ang = t * 0.32 + ph;
+        const b = extra_orb_base[k];
+        scene.tree_3d.items.items[orb_idx[3 + k]].data.centroid = .{
+            b[0] + 0.38 * @cos(ang),
+            b[1] + 0.20 * @sin(ang * 1.3 + 0.4),
+            b[2] + 0.38 * @sin(ang),
+        };
+    }
+
+    const g = grid_scale;
     scene.tree_3d.items.items[point_lights[0]].data.centroid = .{
         2.5 * g * @cos(t * 0.9),
         2.0 * g + 0.6 * g * @sin(t * 1.3),

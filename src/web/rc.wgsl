@@ -53,6 +53,8 @@ struct Instr {
 
 struct Material {
     albedo: vec4f,
+    params: vec4f,   // metallic, roughness, specular, ior
+    emission: vec4f, // rgb, strength
 };
 
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
@@ -281,19 +283,22 @@ fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
     return tintFor(occ, best_mat);
 }
 
-// Direct-light source radiance at a bounce hit, shadowed with the same sparse
-// brick cone test and source sizes as the direct pass; multiplied by the hit
-// surface albedo.
+// Bounce source radiance: emissive radiance + shadowed direct diffuse light
+// on base color * (1 - metallic). Shadowing uses the same sparse brick cone
+// test and per-light source sizes as the direct pass.
 fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
     let matCount = arrayLength(&materials);
-    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let m = materials[min(mat, matCount - 1u)];
+    let base = max(m.albedo.rgb, vec3f(0.0));
+    let diffuseColor = base * (1.0 - clamp(m.params.x, 0.0, 1.0));
+    let emission = max(m.emission.rgb, vec3f(0.0)) * max(m.emission.a, 0.0);
     var lit = vec3f(0.0);
     let count = arrayLength(&program);
-    if (count == 0u) { return vec3f(0.0); }
+    if (count == 0u) { return emission; }
     let hdr = program[0];
-    if (hdr.kind != K_HEADER) { return vec3f(0.0); }
+    if (hdr.kind != K_HEADER) { return emission; }
     let lightStart = hdr._pad.y;
-    if (lightStart > count) { return vec3f(0.0); }
+    if (lightStart > count) { return emission; }
     for (var i = lightStart; i < count; i++) {
         let ins = program[i];
         if (ins.kind < 9u) { continue; }
@@ -324,7 +329,7 @@ fn sourceRadianceApp(p: vec3f, n: vec3f, mat: u32) -> vec3f {
         let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
         lit += color * weight * tint;
     }
-    return albedo * lit;
+    return emission + diffuseColor * lit;
 }
 
 struct TraceRes {

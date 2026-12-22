@@ -54,8 +54,31 @@ test "Instr layout matches WGSL" {
 }
 
 test "Instr layout matches WGSL for Material" {
-    try std.testing.expectEqual(@as(usize, 16), @sizeOf(enc.Material));
+    try std.testing.expectEqual(@as(usize, 48), @sizeOf(enc.Material));
     try std.testing.expectEqual(@as(usize, 0), @offsetOf(enc.Material, "albedo"));
+    try std.testing.expectEqual(@as(usize, 16), @offsetOf(enc.Material, "params"));
+    try std.testing.expectEqual(@as(usize, 32), @offsetOf(enc.Material, "emission"));
+}
+
+test "material params and emission default and pack explicitly" {
+    const default = enc.Material{ .albedo = .{ 0.8, 0.4, 0.2, 0.5 } };
+    try expectVec4(.{ 0.8, 0.4, 0.2, 0.5 }, default.albedo);
+    try expectVec4(.{ 0.0, 0.7, 0.5, 1.5 }, default.params);
+    try expectVec4(.{ 1.0, 1.0, 1.0, 0.0 }, default.emission);
+
+    const metal = enc.Material{
+        .albedo = .{ 1.0, 0.72, 0.28, 1.0 },
+        .params = .{ 1.0, 0.18, 0.5, 1.5 },
+    };
+    try expectVec4(.{ 1.0, 0.18, 0.5, 1.5 }, metal.params);
+    try expectVec4(.{ 1.0, 1.0, 1.0, 0.0 }, metal.emission);
+
+    const emitter = enc.Material{
+        .albedo = .{ 1.0, 0.5, 0.16, 1.0 },
+        .params = .{ 0.0, 1.0, 0.0, 1.5 },
+        .emission = .{ 1.0, 0.5, 0.16, 1.5 },
+    };
+    try expectVec4(.{ 1.0, 0.5, 0.16, 1.5 }, emitter.emission);
 }
 
 test "material index passes through primitives and is zero on ops" {

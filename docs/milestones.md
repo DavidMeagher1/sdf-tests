@@ -240,3 +240,28 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   0.39-0.46). RC off (`?rc=0`): ~120 fps, ~6.03 ms. Host tests 55/55; no
   console errors; fly W movement and R reset verified. Edge-pixel work
   deferred to a separate feature branch.
+
+## M9: Materials (PBR params + emission, feature branch)
+
+- `encode.Material` grows from 16 to 48 bytes: `albedo` (unchanged),
+  `params = { metallic, roughness, specular, ior }`, `emission = { rgb,
+  strength }`; fields after albedo have defaults. WGSL `Material` structs in
+  the app shaders match. Layout/default tests updated (56/56 pass).
+- `src/web/shader.wgsl`: `shadeDeferred` now computes diffuse
+  `base*(1-metallic)`, GGX direct specular with Schlick-GGX geometry and
+  Schlick/Fresnel F0 (`0.16*specular^2` dielectric, base color metallic),
+  tinted shadow visibility on both, plus `emission.rgb*emission.a`; ambient
+  0.12 stays diffuse-only.
+- `src/web/rc.wgsl`: bounce source is `emission + diffuse*(shadowed direct)`;
+  emitters feed RC indirect. `src/web/comp.wgsl`: indirect uses diffuse
+  `albedo*(1-metallic)`; emission/direct specular come from the direct target.
+- `src/main.zig`: materials 10-12 emissive, 13/14 metallic examples defined
+  but not placed yet (would be diffuse-black without reflections), 15 glossy
+  ceramic placed; 10 emissive orbs restored from the dim preset; light scale
+  default 0.15. `grid_mats = {0,1,5,6,7,15}`.
+- Measured default (720x480, scale 1, one tab, `?lights=0.15`): RC on
+  114.8-120 fps, total GPU 7.34-7.93 ms (primary 1.90-2.16, rc 1.51-1.97,
+  shadow 2.49-2.69, scene 0.72-0.79, comp 0.39-0.46); `?rc=0` 120 fps,
+  5.44 ms. No console errors; emission visible with RC off.
+- Docs `docs/materials.md`; reflections branch `feature/reflections` created
+  off `main` (same base, no commits yet) to consume material params next.

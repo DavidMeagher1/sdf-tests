@@ -31,8 +31,8 @@ const rcParams = {
     levels: Math.max(1, Math.min(8, parseInt(params.get("levels") ?? "4", 10) || 4)),
     t0: Math.max(0.05, Math.min(8.0, parseFloat(params.get("t0") ?? "1.0") || 1.0)),
 };
-const lightRaw = parseFloat(params.get("lights") ?? "0.25");
-const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : 0.25;
+const lightRaw = parseFloat(params.get("lights") ?? "0.15");
+const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : 0.15;
 const state = {
     rcEnabled: params.get("rc") !== "0",
     rcParams,

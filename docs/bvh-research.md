@@ -1063,15 +1063,36 @@ bounce-hit light.
   default limit is respected.
 - Simplifications: layer-0 only, first brick hit treated as an opaque diffuse
   bounce (albedo-only; alpha layering stays direct), single bounce, no
-  temporal accumulation, no emissive materials/emission yet.
+  temporal accumulation. After the materials branch (M9, `docs/materials.md`)
+  the app has emissive materials (orbs 10-12) and emission-aware RC bounce
+  source; metallic diffuse is suppressed and emission is shaded in the direct
+  pass.
 - Dim gallery main scene (`feature/dim-main-scene`): 10x10 floating object
-  grid (100 objects + floor) with 4 moving direct lights, default
-  `?lights=0.25`, fly camera controls; no emissive orbs yet. Measured app
-  (720x480, scale 1, one visible tab, GPU timestamps): 110.9-114.1 fps, total
-  GPU 8.00-8.45 ms (rc 1.90-2.23 ms, fill 1.11-1.57 ms, shadow 2.75-2.88,
-  composite 0.39-0.46); `?rc=0` ~120 fps / ~6.03 ms. Host tests 55/55; no
-  console errors at default, `?rc=0`, `?lights=`, custom RC params or
-  `?scale=0.5`; fly W and R verified. Shadowed bounce source is not yet
-  validated against an independent brute-force reference; lab edge residual
-  is deferred to a later feature branch.
+  grid (100 objects + floor) with 4 moving direct lights and fly camera
+  controls. Initially shipped without emissive materials (default
+  `?lights=0.25`, no orbs; 110.9-114.1 fps, total GPU 8.00-8.45 ms, rc
+  1.90-2.23 ms). The materials branch (`feature/materials`, M9) restored 10
+  emissive orbs with emission-aware RC source, default `?lights=0.15`; measured
+  114.8-120 fps, total GPU 7.34-7.93 ms (rc 1.51-1.97 ms), `?rc=0` 120 fps /
+  5.44 ms. Host tests 56/56 on materials branch; no console errors; fly W and
+  R verified. Shadowed bounce source is not yet validated against an
+  independent brute-force reference; lab edge residual is deferred to a later
+  feature branch.
+
+## 17. Materials (`feature/materials`, PBR params + emission)
+
+Design record: `docs/materials.md`. `encode.Material` is now 48 bytes
+(`albedo`, `params = {metallic, roughness, specular, ior}`, `emission = {rgb,
+strength}`) with defaults for the new fields; WGSL `Material` structs in app
+shaders match. `shadeDeferred` does diffuse `base*(1-metallic)`, direct GGX
+specular (Schlick-GGX geometry, Schlick/Fresnel F0, specular 0.5 -> 0.04) with
+tinted shadow visibility, and emission radiance. `rc.wgsl` bounce source is
+emission + shadowed direct diffuse; `comp.wgsl` indirect uses diffuse
+`albedo*(1-metallic)` only. Materials 10-12 are emissive orbs (10 restored in
+the gallery), 13/14 are metallic examples kept out of the scene until
+reflections exist, 15 is glossy ceramic placed in the grid. `?lights=0.15`
+default. Measured 114.8-120 fps / 7.34-7.93 ms with RC, `?rc=0` 120 fps /
+5.44 ms; 56/56 host tests. `feature/reflections` was created off `main`
+(`16983c9`) to consume these material fields next (environment/screen-space/
+ray-traced reflected radiance, indirect specular, placing metals 13/14).
 
