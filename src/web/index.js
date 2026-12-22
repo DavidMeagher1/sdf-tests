@@ -31,11 +31,15 @@ const rcParams = {
     levels: Math.max(1, Math.min(8, parseInt(params.get("levels") ?? "4", 10) || 4)),
     t0: Math.max(0.05, Math.min(8.0, parseFloat(params.get("t0") ?? "1.0") || 1.0)),
 };
+const lightRaw = parseFloat(params.get("lights") ?? "0.25");
+const lightScale = Number.isFinite(lightRaw) ? Math.max(0, Math.min(4, lightRaw)) : 0.25;
 const state = {
     rcEnabled: params.get("rc") !== "0",
     rcParams,
+    lightScale,
 };
 instance.exports._set_scale(scale);
+instance.exports._set_light_scale(lightScale);
 instance.exports._set_rc(rcParams.w0, rcParams.h0, rcParams.az0, rcParams.pol0, rcParams.levels, rcParams.t0);
 instance.exports._init();
 
@@ -312,7 +316,7 @@ async function initWebGPU() {
         return o;
     };
 
-    const cameraControls = createCameraControls(instance, canvas);
+    const cameraControls = createCameraControls(instance, canvas, { fly: true });
     let fpsFrames = 0, fpsStart = 0, lastFps = 0;
 
     window.__fudum = {
@@ -320,6 +324,7 @@ async function initWebGPU() {
         info: () => ({
             rcEnabled: state.rcEnabled,
             rcParams: state.rcParams,
+            lightScale: instance.exports.light_scale_get(),
             totalTexels,
             totalProbes,
             levels,

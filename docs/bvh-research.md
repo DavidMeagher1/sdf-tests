@@ -1063,11 +1063,15 @@ bounce-hit light.
   default limit is respected.
 - Simplifications: layer-0 only, first brick hit treated as an opaque diffuse
   bounce (albedo-only; alpha layering stays direct), single bounce, no
-  temporal accumulation, no emitters yet.
-- Measured app (720x480, scale 1, one visible tab, GPU timestamps): 120 fps
-  cap with RC on and off; total GPU 6.62-7.08 ms with RC (rc 1.57-1.84 ms,
-  fill 0.72-0.92 ms, composite 0.52-0.59 ms) vs 4.52-6.09 ms off. Host tests
-  55/55; no console errors at default, `?rc=0`, custom RC params and
-  `?scale=0.5`. Shadowed bounce source is not yet validated against an
-  independent brute-force reference; lab edge residual remains open.
+  temporal accumulation, no emissive materials/emission yet.
+- Dim gallery main scene (`feature/dim-main-scene`): 10x10 floating object
+  grid (100 objects + floor) with 4 moving direct lights, default
+  `?lights=0.25`, fly camera controls; no emissive orbs yet. Measured app
+  (720x480, scale 1, one visible tab, GPU timestamps): 110.9-114.1 fps, total
+  GPU 8.00-8.45 ms (rc 1.90-2.23 ms, fill 1.11-1.57 ms, shadow 2.75-2.88,
+  composite 0.39-0.46); `?rc=0` ~120 fps / ~6.03 ms. Host tests 55/55; no
+  console errors at default, `?rc=0`, `?lights=`, custom RC params or
+  `?scale=0.5`; fly W and R verified. Shadowed bounce source is not yet
+  validated against an independent brute-force reference; lab edge residual
+  is deferred to a later feature branch.
 
