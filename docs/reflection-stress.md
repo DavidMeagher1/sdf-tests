@@ -54,6 +54,24 @@ reflection pass is the worst-case full-screen fill.
   (material 22 at top of back mirror, intensity 70 × light_scale, range 16,
   radius 0.2) + warm fill point (material 8, intensity 16 × light_scale).
 
+## Resolution comparison (user chosen: quarter)
+
+User accepted quarter-res reflections ("1/4th is fine, 1/8th is way too blurry
+and doesnt add much to the fps"). Merged to `stress-tests` (`0308da7`) and
+`feature/mirror-improvements` (`6641adb`); 1/8 branch `experiment/refl-eighth-res`
+(`101d4aa`) rejected/unmerged.
+
+| view | half-res | quarter-res (accepted) | 1/8-res (rejected) |
+|---|---|---|---|
+| Gallery `/web/` | 73.5-77.2 fps, 11.7-12.9 ms, refl 3.4-3.9 | 76.3-98.2 fps, 9.5-11.0 ms, refl 1.4-1.7 | 90.7-95.8 fps, 9.2-10.5 ms, refl 0.98-1.05 |
+| Stress n=3 default mirror | 63.9-76.9 fps, 12.5-15.0 ms, refl 3.1-3.3 | 64.2-84.5 fps, 11.5-15.8 ms, refl 1.7-2.3 | 75.5-86.5 fps, 10.9-12.9 ms, refl 1.51-1.64 |
+| Stress n=3 back of room | 67.4-70.0 fps, 13.8-14.0 ms, refl 2.8-2.9 | 63.9-78.7 fps, 12.5-13.7 ms, refl 1.4-1.6 | 76.2-79.7 fps, 12.0-12.3 ms, refl 1.11-1.25 |
+
+Quarter-res reflections are visibly softer than half-res; 1/8 is blurry/blocky
+and stress mirror views remain limited by RC/shadow rather than reflections.
+App mirrors close-up at quarter-res: 59.9-80.3 fps, total 11.6-15.6 ms, refl
+1.25-1.38 ms, rc 5.7-8.7 ms (softer mirror close-up, accepted).
+
 ## Optimization update: importance gate + half-resolution reflection
 
 After `docs/reflections-perf-research.md`, two reflection-pass changes landed
