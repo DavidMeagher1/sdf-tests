@@ -123,6 +123,36 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_stress_html.step);
     b.getInstallStep().dependOn(&install_stress_js.step);
 
+    // 2D Radiance Cascades lab: standalone wasm + page, served from zig-out/cascades.
+    const cascades_exe = b.addExecutable(.{
+        .name = "cascades",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cascades.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    cascades_exe.entry = .disabled;
+    cascades_exe.rdynamic = true;
+    const install_cascades_exe = b.addInstallFileWithDir(
+        cascades_exe.getEmittedBin(),
+        .{ .custom = "cascades" },
+        "cascades.wasm",
+    );
+    const install_cascades_html = b.addInstallFileWithDir(
+        b.path("src/cascades/index.html"),
+        .{ .custom = "cascades" },
+        "index.html",
+    );
+    const install_cascades_js = b.addInstallFileWithDir(
+        b.path("src/cascades/index.js"),
+        .{ .custom = "cascades" },
+        "index.js",
+    );
+    b.getInstallStep().dependOn(&install_cascades_exe.step);
+    b.getInstallStep().dependOn(&install_cascades_html.step);
+    b.getInstallStep().dependOn(&install_cascades_js.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.

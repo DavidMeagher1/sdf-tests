@@ -956,3 +956,16 @@ Local files:
 - `src/lbvh.zig`, `src/encode.zig`, `src/test.lbvh.zig`, `src/test.tree.zig`
 - `src/web/shader.wgsl` (`map`, `mapLinear`, `evalRange`, `shadowTint`)
 - `src/stress.zig`, `src/stress/index.js`
+
+---
+
+## 14. Radiance Cascades lab (2D)
+
+The Radiance Cascades prototype (Flatland 2D lab on branch
+eature/radiance-cascades) is documented in docs/radiance-cascades.md. Sources:
+Sannikov, *Radiance Cascades* (Raikiri/RadianceCascadesPaper, Flatland section);
+Freeman, Sannikov, Margel, *Holographic Radiance Cascades for 2D Global
+Illumination* (arXiv:2505.02041); Freeman et al., *Split Radiance Cascades*
+(arXiv:2607.20384). It is a standalone page (zig-out/cascades/) and does not
+change the app renderer or direct shadows.
+
