@@ -65,6 +65,28 @@ cone shadows start at `p + n * 0.08`. `src/test.reflect.zig` prints CPU
 diagnostics (contact field values, hit/normal error, cone-shadow error, alpha
 compositing) during `zig build test`.
 
+### Receiver importance gate + half-resolution reflection (`4b8c293`, `17c7e60`)
+
+- **Gate** (`docs/reflections-perf-research.md` §3A): before tracing, compute
+  `gate = max(fenv0) * (1 - blur0) * layer0_weight`. If
+  `gate < REFL_IMPORTANCE_MIN = 0.012`, skip the trace and return the cheap
+  environment term `fenv0 * skyRadiance(R)` (matte walls/floor/backdrop/rough
+  low-F0 dielectrics). Per hit, `max(throughput * trans * alpha) <
+  HIT_SHADE_MIN = 0.006` keeps only emission + 0.12 diffuse ambient instead of
+  `shadeHitRadiance`.
+- **Half-resolution pass** (`17c7e60`, explicit product trade-off for fps):
+  `reflMain` traces one ray per 2x2 full-res pixel block using the top-left
+  primary receiver (4x fewer rays and per-hit cone shadows) into a half-size
+  `reflBuf`. `comp.wgsl` resolves to full res with a 4-tap bilinear filter
+  gated by receiver material equality, normal `dot > 0.85` and position
+  `< 0.75 m` against each half-texel's source receiver, renormalised, with
+  nearest fallback. Geometry/primary/shadow/RC/composite remain full res and
+  render scale stays 1; reflection detail is slightly softer.
+- Measured gallery `/web/`: `refl` 3.2-3.7 ms (was 8.4-9.2), total GPU
+  11.2-12.4 ms, 69.5-84.1 fps (was 51.2-58.7). App mirrors: `refl` 2.4-3.0 ms,
+  total 12.9-17.7 ms, 54-71 fps (RC 5.7-8.6 now dominant). Stress hall n=3
+  back-of-room view: 64.5-67.6 fps, total 14.1-15.0 ms, `refl` 2.8-3.1 ms.
+
 ## Files
 
 - `src/web/refl.wgsl`: new reflection compute pass (bindings 0..7: camera,
@@ -139,6 +161,12 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
 
 - Single mirror ray per pixel; rough reflections are approximated by a
   sky-radiance blend, not a multi-ray GGX lobe or prefiltered environment.
+- Reflection buffer is half resolution (`ceil(w/2) x ceil(h/2)`), resolved at
+  full res by `comp.wgsl` with a receiver-aware 4-tap bilateral filter; this
+  is a deliberate quality/perf trade-off (reflection edges softer, geometry
+  and base image full res). Remaining speed limiters on mirror-filling views
+  are RC (~5-8 ms) and the half-res shadow pass (~2-3 ms), not reflections
+  (~2.4-3.8 ms after gating + half-res).
 - At most 3 specular bounces, single-path iterative loop (no recursion); the
   strongest specular child per bounce is followed, not a full BSDF branch.
   Translucent chains are up to 6 surfaces per ray. No RC indirect at hits
