@@ -72,6 +72,8 @@ const REFL_OFFSET: f32 = 0.10;
 const REFL_MAX_T: f32 = 24.0;
 const MAX_INTERVAL_ITERS: u32 = 128u;
 const MAX_CELL_SKIPS: u32 = 128u;
+const MAX_SPEC_BOUNCES: u32 = 3u;
+const MIN_BOUNCE_WEIGHT: f32 = 0.05;
 
 fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
     let base = slot * BRICK_STRIDE;
@@ -472,57 +474,72 @@ fn reflMain(@builtin(global_invocation_id) gid: vec3u) {
     let R = reflect(-V, n);
     let ro = pos + n * REFL_OFFSET;
     let sky = skyRadiance(R);
-    // Alpha-aware reflection trace (thin-shell model, docs/materials.md):
-    // front-to-back composite up to MAX_HITS surfaces along R, each weighted
-    // trans * alpha, passing through same-material interiors with the SDF
-    // depth; miss/end radiance is skyRadiance(R).
+    // World-space bounce loop (recursive camera-ray model, unrolled since WGSL
+    // has no recursion): every reflection ray does the same job as the primary
+    // ray — alpha thin-shell trace, direct PBR shading, emission and ambient —
+    // and may spawn one specular child ray weighted by its env BRDF. Specular
+    // bounces are capped at MAX_SPEC_BOUNCES (the primary reflection counts as
+    // bounce 1) and cut off when the child throughput drops below
+    // MIN_BOUNCE_WEIGHT. Translucent layers along a ray do not consume a
+    // bounce. RC indirect is still not sampled at secondary hits (the app RC
+    // probes are screen-space anchored to primary G-buffer surfaces).
     var radiance = vec3f(0.0);
-    var trans = 1.0;
-    var t0 = 0.0;
-    var skipMat = 0xffffffffu;
-    var open = true;
-    for (var layer = 0u; layer < MAX_HITS; layer++) {
-        let hit = traceIntervalBricks(ro, R, t0, REFL_MAX_T, skipMat);
-        if (!hit.hit) {
-            radiance += trans * sky;
-            open = false;
-            break;
-        }
-        let hm = materials[min(hit.mat, matCount - 1u)];
-        let hop = clamp(hm.albedo.a, 0.0, 1.0);
-        var surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -R);
-        // Second mirror bounce for reflective hits (e.g. a mirror sphere seen in
-        // the wall mirror): trace one more ray along the hit's specular
-        // reflection and weight it with the same Karis env BRDF. Secondary hits
-        // use direct shading only (no further recursion).
-        let hmetal = clamp(hm.params.x, 0.0, 1.0);
-        let hrough = clamp(hm.params.y, 0.04, 1.0);
-        let hspec = clamp(hm.params.z, 0.0, 1.0);
-        let hbase = max(hm.albedo.rgb, vec3f(0.0));
-        let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
-        if (layer == 0u && hop >= 0.99 && hmetal > 0.5) {
-            let R2 = reflect(R, hit.n);
-            let ro2 = hit.p + hit.n * REFL_OFFSET;
-            let hit2 = traceIntervalBricks(ro2, R2, 0.0, REFL_MAX_T, 0xffffffffu);
-            var rad2 = skyRadiance(R2);
-            if (hit2.hit) {
-                rad2 = shadeHitRadiance(hit2.p, hit2.n, hit2.mat, -R2);
+    var ray_o = ro;
+    var ray_d = R;
+    var throughput = vec3f(1.0);
+    for (var bounce = 0u; bounce < MAX_SPEC_BOUNCES; bounce++) {
+        var trans = 1.0;
+        var t0 = 0.0;
+        var skipMat = 0xffffffffu;
+        var open = true;
+        var child_weight = 0.0;
+        var child_o = vec3f(0.0);
+        var child_d = vec3f(0.0);
+        var child_tp = vec3f(0.0);
+        for (var layer = 0u; layer < MAX_HITS; layer++) {
+            let hit = traceIntervalBricks(ray_o, ray_d, t0, REFL_MAX_T, skipMat);
+            if (!hit.hit) {
+                radiance += throughput * trans * skyRadiance(ray_d);
+                open = false;
+                break;
             }
-            let nov2 = clamp(dot(hit.n, -R), 0.001, 1.0);
-            let fenv2 = envBRDFApprox(hf0, hrough, nov2);
-            surf += max(fenv2, vec3f(0.0)) * rad2;
+            let hm = materials[min(hit.mat, matCount - 1u)];
+            let hop = clamp(hm.albedo.a, 0.0, 1.0);
+            let surf = shadeHitRadiance(hit.p, hit.n, hit.mat, -ray_d);
+            let wgt = throughput * trans * hop;
+            radiance += wgt * surf;
+
+            let hmetal = clamp(hm.params.x, 0.0, 1.0);
+            let hrough = clamp(hm.params.y, 0.04, 1.0);
+            let hspec = clamp(hm.params.z, 0.0, 1.0);
+            let hbase = max(hm.albedo.rgb, vec3f(0.0));
+            let hf0 = mix(vec3f(0.16 * hspec * hspec), hbase, hmetal);
+            let hnov = clamp(dot(hit.n, -ray_d), 0.001, 1.0);
+            let fenv_h = max(envBRDFApprox(hf0, hrough, hnov), vec3f(0.0));
+            let child_tp_h = wgt * fenv_h;
+            let cw = max(child_tp_h.r, max(child_tp_h.g, child_tp_h.b));
+            if (cw > child_weight) {
+                child_weight = cw;
+                child_o = hit.p + hit.n * REFL_OFFSET;
+                child_d = reflect(ray_d, hit.n);
+                child_tp = child_tp_h;
+            }
+
+            trans *= (1.0 - hop);
+            if (trans < 0.01 || hop >= 0.99) {
+                open = false;
+                break;
+            }
+            t0 = hit.t + 0.005;
+            skipMat = hit.mat;
         }
-        radiance += trans * hop * surf;
-        trans *= (1.0 - hop);
-        if (trans < 0.01 || hop >= 0.99) {
-            open = false;
-            break;
+        if (open) {
+            radiance += throughput * trans * skyRadiance(ray_d);
         }
-        t0 = hit.t + 0.005;
-        skipMat = hit.mat;
-    }
-    if (open) {
-        radiance += trans * sky;
+        if (child_weight < MIN_BOUNCE_WEIGHT || bounce + 1u >= MAX_SPEC_BOUNCES) { break; }
+        ray_o = child_o;
+        ray_d = child_d;
+        throughput = child_tp;
     }
     // Roughness approximation: blend the mirror trace toward sky radiance in
     // the reflection direction (no multi-ray glossy lobe yet).
