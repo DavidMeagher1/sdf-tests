@@ -240,12 +240,11 @@ result terms.
   `WASD` flies along the view direction, `Q/E` moves down/up, `Shift` is 2.5x
   speed, wheel moves forward/back, `R` resets to the preset camera. Existing
   app/stress pages still use the default orbit controls unchanged.
-- Display mapping is selectable via `?tone=linear|gamma|reinhard|aces` and
-  `?exposure=x` (composite only; validation compare still reads the raw linear
-  buffers with its own exposure 1.6 transform). Default is `linear` for the
-  grid scene (original stress look) and `aces` with exposure 1.25 for the dim
-  scene; the earlier `1 - exp(-c)` + gamma mapping washed out highlights and
-  was replaced after testing linear / gamma / Reinhard / ACES side by side.
+- Composite writes linear radiance directly to the canvas with no tone
+  mapping (same as the original stress page; values clamp at 0-1). The dim
+  gallery is therefore dark and saturated by default; use `?lights=` (e.g.
+  `lights=0.15`) to raise the direct-light level. Validation compare still
+  reads the raw linear buffers with its own exposure 1.6 display transform.
 - Measured dim gallery at default `n=10` (100 objects, 450+363 bricks,
   volume 117x35x117): ~96-106 fps while flying, GPU ~6.5-7.5 ms (RC ~1.05-1.18
   ms: fill 0.33-0.39, merge 0.13, irr 0.13, resolve 0.46-0.52). Validation at
