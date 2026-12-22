@@ -251,7 +251,61 @@ anchored.
    CPU diagnostics and one-tab full-res measurement discipline for every
    change.
 
-## 5. References
+## 5. Half-resolution reflection re-test and camera-distance LOD note (2026-12-22)
+
+After the shadow and RC optimizations freed ~1-2 ms of GPU time, half-res
+reflections were re-tested to see whether the sharper mirror image could fit
+the 90 fps stress target, and whether camera-distance LOD could choose between
+resolution levels.
+
+Experiment branches (both reverted from the working branches; kept only for
+reference, not merged): `experiment/refl-half-res-current` (`304395e`, off
+`stress-tests`) and `experiment/refl-half-res-mirrors` (`2bc0ab9`, off
+`feature/window-mirror-test`). Both restore 2x2 full-res pixel blocks for the
+reflection pass and the matching half-texel bilateral resolve. Quarter-res is
+still what `stress-tests`, `feature/window-mirror-test` and
+`feature/mirror-improvements` use.
+
+Measured (720x480, scale 1, one visible tab, 3 samples):
+
+| view | quarter-res (kept) | half-res test |
+|---|---|---|
+| Gallery `/web/` | 109-120 fps, total 7.47-8.32 ms | 73-83 fps, total 9.04-11.99 ms, refl 3.01-3.93 ms |
+| Stress n=3 default | 111-120 fps, total 7.27-7.67 ms, refl 1.70-1.77 | 85-107 fps, total 9.04-9.57 ms, refl 2.49-2.75 ms |
+| Stress n=3 back | 101-106 fps, total 9.18-9.76 ms, refl 1.31-1.44 | 87-95 fps, total 10.03-11.01 ms, refl 2.49-2.95 ms |
+| Stress n=4 back | 95-98 fps, total 9.83-9.96 ms | 80-81 fps, total 11.34-11.86 ms, refl 3.21-3.41 ms |
+| Stress n=5 default | 110-119 fps, total 8.13-8.19 ms | 75-94 fps, total 8.45-11.08 ms, refl 2.62-3.87 ms |
+| Stress n=5 back | 91-93 fps, total 9.90-10.88 ms, refl 1.64-1.97 | 76-80 fps, total 11.86-12.26 ms, refl 3.47 ms |
+| Mirrors room close-up | 120 fps, total 6.75-7.27 ms, refl 1.11-1.18 | 109-120 fps, total 7.93-8.39 ms, refl 2.23 ms |
+| Mirrors room back | 120 fps, total 6.88-7.21 ms, refl 0.66-0.79 | 116-120 fps, total 7.27-8.52 ms, refl 1.38-1.64 ms |
+
+Half-res is visibly sharper in the mirror close-up, but roughly doubles
+reflection cost and breaks the 90 fps target on the stress hall and gallery
+(76-83 fps on the heavy views). Decision: keep quarter-res reflections.
+
+**Camera-distance / LOD idea (future research):**
+
+- A global "near mirror = half-res" switch is a poor fit: it would also
+  trigger on the stress-hall default full-screen mirror camera (the receiver
+  is close), where half-res is borderline/slow, and on the gallery, while a
+  small far mirror does not need half-res. Distance alone does not capture
+  screen footprint or how visible the quarter-res blockiness is.
+- Better direction: per-screen-tile receiver LOD: trace 2x2 blocks only for
+  tiles whose layer-0 receiver is a close, high-F0/glossy surface, keep 4x4
+  elsewhere, and write a replicated/coarser result for non-LOD tiles into the
+  half-res buffer. Needs a max-sized half-res buffer, per-frame scale/grid
+  info in uniforms, dynamic stride handling in `comp.wgsl`, and hysteresis if
+  the scale is chosen per frame. The stress default mirror still selects
+  half-res nearly everywhere because it is full-screen mirror, so it also
+  needs either a strict screen-coverage budget or a cheaper reflection pass
+  before it can meet 90 fps there.
+- Another option is dynamic global scale with hysteresis tied to coverage x
+  distance, but switching causes visible popping and would mainly help the
+  mirrors room, not the stress views that set the performance target.
+- No LOD code was implemented; this note records the measurements and the
+  trade-off for later.
+
+## 6. References
 
 - Epic Games, *Lumen Technical Details* (UE5 docs): screen traces, software
   Global Distance Field / hardware RT, Surface Cache hit lighting, Hit
