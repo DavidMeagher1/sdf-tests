@@ -191,6 +191,104 @@ before the 4x4 probe filter was added; the filter improved the other rows by
   reads as soft colored bounce and is close to the reference (mean ~1.7/255,
   RMSE ~2.9), but it is an approximation, not converged GI.
 
+## Stress harness (1k SDFs)
+
+Page: `zig-out/rc3dstress/`, built from `src/rc3dstress.zig` and
+`src/rc3dstress/` (`rc.wgsl`, `composite.wgsl`, `index.js`, `index.html`).
+It reuses the existing stress scene/acceleration modules (`src/sdf.zig`,
+`src/encode.zig`, `src/tiles.zig`, `src/bricks.zig`), the unchanged app shader
+`src/web/shader.wgsl`, shared `src/web/camera_controls.js`, and the RC layout
+from `src/rc3d.zig`. The original stress files are untouched.
+
+Scene and base renderer are the same as the `stress-tests` page: `n x n`
+grid of SDF objects (`n = 1..32`, 32x32 = 1024 objects + floor + cuts, 3763
+instructions at n=32), 1 directional + 3 orbiting point lights, animated
+bobbing/cuts, full analytic primary via tile candidate lists, sparse static
+floor + dynamic object bricks (1458 + 1249 bricks at n=32, volume 212x22x212),
+half-res tinted cone shadows. The app shader renders the scene to an offscreen
+`rgba16float` texture; a composite pass adds the RC indirect buffer
+(`final = scene + indirect`, plus `indirect` and `scene` debug views).
+
+### RC wiring
+
+- `rc.wgsl` reads the existing camera uniform, program, materials, volume
+  brick atlas, tile/brick maps, packed G-buffer and hitCount as read-only
+  inputs; one combined `rc_buf` holds cascades, probe data, probe irradiance
+  and full-res indirect output (7 storage buffers total for compute).
+- `probePrepMain` places cascade probes on the G-buffer layer 0 surface.
+- `fillMain` traces each probe's world-space interval against the **sparse
+  brick atlas**: empty cells are jumped by cell-boundary intersection, occupied
+  cells are sphere-traced with their trilinear brick SDF; the analytic
+  gradient comes from the same 8 corner values, and material from the nearest
+  brick sample.
+- Bounce-hit source radiance is albedo x directional/point light sum with
+  range attenuation, **without per-hit shadow occlusion**; shadowed direct
+  lighting remains full-quality in the existing app-shader primary/shadow
+  pipeline. This isolates RC transport cost on the 1k-SDF scene; indirect
+  therefore is not a quality reference and can leak into directly shadowed
+  areas.
+- Indirect is resolved on G-buffer layer 0 (translucent layers do not receive
+  separate RC indirect) and added on top of the existing composed scene.
+
+Defaults (URL-overridable): `w0=72, h0=48, az0=8, pol0=8, levels=4, t0=1.0`
+(456,320 texels, 4,749 probes, 4 cascades, ~7.3 MB RC buffer). Parameters:
+`?n=1..32`, `?view=close`, `?scale=` (diagnostic), `?rc=0`, `?rview=indirect|direct`,
+`?w0,h0,az0,pol0,levels,t0`, and `?ramp=1&hold=ms`. Keys: `G` RC on/off,
+`V` final/indirect/direct, shared camera controls.
+
+### Ramp-up safety
+
+`?ramp=1` starts at `n=1` and steps
+`[1, 2, 3, 4, 6, 8, 12, 16, 24, 32]` every `hold` ms (default 2500 ms),
+rebuilding the scene between steps. It renders one frame per rAF (no burst
+loop), logs each step's average fps, worst frame time and median GPU ms, and
+halts + backs off to the previous safe `n` if a step falls below 16 fps, has a
+frame slower than 250 ms, or has median GPU time above 45 ms. All stress runs
+below used this ramp (or loaded an already-measured safe `?n=32`).
+
+### Measurements
+
+720x480, scale 1, one visible tab, defaults above, animated scene.
+
+Ramp overview (`?ramp=1&hold=1300`, one run per n):
+
+| n | instr | bricks (static+dynamic) | avg fps | median GPU ms |
+|---|---|---|---|---|
+| 1 | 12 | 338+2 | 112.1 | 7.08 |
+| 2 | 23 | 338+17 | 120.8 | 6.16 |
+| 3 | 40 | 338+16 | 120.8 | 6.42 |
+| 4 | 67 | 338+49 | 120.8 | 6.82 |
+| 6 | 139 | 338+97 | 120.8 | 8.00 |
+| 8 | 243 | 338+97 | 98.7 | 9.90 |
+| 12 | 535 | 338+211 | 104.2 | 8.85 |
+| 16 | 947 | 450+337 | 113.6 | 8.19 |
+| 24 | 2119 | 882+721 | 105.6 | 8.78 |
+| 32 | 3763 | 1458+1249 | 96.3 | 10.09 |
+
+Ramp closeup (`?ramp=1&view=close&hold=1200`): n=1 114 fps / 6.2 ms,
+n=3 120 fps / 7.0 ms, n=8 107 fps / 8.7 ms, n=16 77 fps / 13.2 ms,
+n=24 66 fps / 15.9 ms, n=32 60.0 fps / 17.1 ms (worst frame 36 ms; no halt).
+
+Fixed-spot checks with defaults at n=32:
+
+| view | fps | GPU total | bake | primary | RC | shadow | scene | comp |
+|---|---|---|---|---|---|---|---|---|
+| overview | 99.8 | 9.90 ms | 0.85 | 2.42 | 1.18 | 3.87 | 1.44 | 0.13 |
+| closeup | 67.8 | 16.78 ms | 0.79 | 6.49 | 1.57 | 5.57 | 2.23 | 0.13 |
+
+RC pass cost vs RC texels at n=32 overview: 106,560 texels
+(`48x32, 8x4`) ~0.7-0.8 ms; 228,160 texels (`72x48, 8x4`) ~0.9-1.0 ms;
+456,320 texels (`72x48, 8x8`, default) ~1.2 ms overview / ~1.6-1.7 ms
+closeup. RC transport scales with RC texel count, not object count: even at
+1024 SDFs it adds roughly 1-2 ms because fill rays traverse the sparse brick
+atlas with empty-cell jumps and bounce-hit shading is a cheap unshadowed
+4-light sum. Existing bake/primary/shadow/scene costs dominate total GPU time;
+`scene + comp` adds about 1.6-2.4 ms versus the original direct-to-canvas
+stress render because the app shader now renders to an offscreen texture.
+
+No browser console errors at any ramp step for overview or closeup. Host
+tests remain 60/60 (`zig build test`).
+
 ## Not done / next steps toward app integration
 
 - Not wired into the app renderer or `lightMain`; primary visibility, the

@@ -183,6 +183,42 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_cascades3d_html.step);
     b.getInstallStep().dependOn(&install_cascades3d_js.step);
 
+    // RC3D stress: 1k-SDF stress scene with RC passes tracing sparse bricks.
+    const rc3dstress_exe = b.addExecutable(.{
+        .name = "rc3dstress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/rc3dstress.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    rc3dstress_exe.entry = .disabled;
+    rc3dstress_exe.rdynamic = true;
+    const install_rc3dstress_exe = b.addInstallFileWithDir(
+        rc3dstress_exe.getEmittedBin(),
+        .{ .custom = "rc3dstress" },
+        "rc3dstress.wasm",
+    );
+    const install_rc3dstress_html = b.addInstallFileWithDir(
+        b.path("src/rc3dstress/index.html"),
+        .{ .custom = "rc3dstress" },
+        "index.html",
+    );
+    const install_rc3dstress_js = b.addInstallFileWithDir(
+        b.path("src/rc3dstress/index.js"),
+        .{ .custom = "rc3dstress" },
+        "index.js",
+    );
+    const install_rc3dstress_controls = b.addInstallFileWithDir(
+        b.path("src/web/camera_controls.js"),
+        .{ .custom = "rc3dstress" },
+        "camera_controls.js",
+    );
+    b.getInstallStep().dependOn(&install_rc3dstress_exe.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_html.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_js.step);
+    b.getInstallStep().dependOn(&install_rc3dstress_controls.step);
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.

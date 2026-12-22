@@ -1,0 +1,30 @@
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Fudum RC3D Stress</title>
+  </head>
+  <body>
+    <canvas width="720" height="480"></canvas>
+    <div id="stats">loading...</div>
+    <div id="help">G: RC on/off · V: final/indirect/direct · drag: orbit · right/shift-drag: pan · wheel: zoom · WASD/QE: move · R: reset · ?n=1..32 &nbsp; ?ramp=1</div>
+    <style>
+        html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+        body { display: flex; align-items: center; justify-content: center; }
+        canvas { display: block; image-rendering: pixelated; touch-action: none; cursor: grab; }
+        canvas:active { cursor: grabbing; }
+        #stats {
+            position: fixed; top: 8px; left: 8px;
+            font: 13px/1.4 monospace; color: #9cf; white-space: pre;
+            pointer-events: none;
+        }
+        #help {
+            position: fixed; bottom: 8px; left: 8px;
+            font: 12px/1.4 monospace; color: #68a; white-space: pre;
+            pointer-events: none;
+        }
+    </style>
+    <script type="module">
+      import("./index.js?t=" + Date.now());
+    </script>
+  </body>
+</html>

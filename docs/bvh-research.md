@@ -979,3 +979,13 @@ is documented in docs/radiance-cascades-3d.md. It lives in a separate page
 Default: 72x48 probes, 8x8 directions, 4 cascades, t0=1.0, 456k texels; final
 view vs 512 spp reference mean 1.72/255; GPU ~5.8 ms median at 720x480.
 
+
+### 14.2 RC3D stress harness (1k SDFs)
+
+The RC3D stress page (zig-out/rc3dstress/, src/rc3dstress*) runs the 3D
+radiance cascades passes on the existing 1k-SDF stress scene and sparse brick
+pipeline; measurements, ramp-up safety and simplifications are recorded in
+docs/radiance-cascades-3d.md. At n=32 (1024 objects) the RC passes add
+~1.2 ms (overview, ~99 fps total) and ~1.6 ms (closeup, ~68 fps total) with
+default 456k RC texels; atmosphere/bounce source is unshadowed direct.
+
