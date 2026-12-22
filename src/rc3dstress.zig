@@ -46,6 +46,8 @@ var scene: sdf.Scene = undefined;
 var program: []encode.Instr = &.{};
 var objs: std.ArrayList(Obj) = .empty;
 var point_lights = [3]sdf.Index{ 0, 0, 0 };
+var orb_idx = [3]sdf.Index{ 0, 0, 0 };
+var emit_count: u32 = 0;
 var grid_scale: f32 = 1.0;
 var closeup: bool = false;
 var cam_override: bool = false;
@@ -83,6 +85,9 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.95, 0.85, 0.30, 0.9 } }, // yellow, nearly opaque
     .{ .albedo = .{ 1.00, 0.50, 0.35, 1.0 } }, // point light: warm orange
     .{ .albedo = .{ 0.40, 1.00, 0.75, 1.0 } }, // point light: mint
+    .{ .albedo = .{ 1.00, 0.50, 0.16, 1.0 } }, // RC emitter: warm
+    .{ .albedo = .{ 0.16, 0.62, 1.00, 1.0 } }, // RC emitter: cyan
+    .{ .albedo = .{ 0.25, 0.95, 0.22, 1.0 } }, // RC emitter: green
 };
 
 const grid_mats = [_]u32{ 0, 1, 5, 6, 7 };
@@ -106,6 +111,10 @@ export fn _set_rc(w0: u32, h0: u32, az0: u32, pol0: u32, levels: u32, t0: f32) v
     rc_cfg.pol0 = pol0;
     rc_cfg.levels = levels;
     rc_cfg.t0 = t0;
+}
+
+export fn _set_emit(count: u32) void {
+    emit_count = @min(count, 64);
 }
 
 fn buildRcLayout() void {
@@ -301,6 +310,35 @@ fn build(grid: u32) !void {
         }
     }
 
+    // Optional emissive grid objects (spread deterministically over the grid).
+    if (emit_count > 0 and objs.items.len > 0) {
+        const count = @min(emit_count, @as(u32, @intCast(objs.items.len)));
+        var e: u32 = 0;
+        while (e < count) : (e += 1) {
+            const oi = (e * @as(u32, @intCast(objs.items.len))) / count;
+            const node = &scene.tree_3d.items.items[objs.items[oi].idx].data;
+            node.material = 10 + (e % 3);
+        }
+    }
+
+    // Three moving emissive orbs (warm / cyan / green), like the 3D RC lab.
+    const orb_mats = [_]u32{ 10, 11, 12 };
+    const orb_radii = [_]f32{ 0.46, 0.40, 0.36 };
+    const orb_init = [3][3]f32{
+        .{ 0.35, 1.75, -0.45 },
+        .{ -0.85, 1.70, 0.35 },
+        .{ 1.05, 2.15, -0.95 },
+    };
+    var oi: usize = 0;
+    while (oi < 3) : (oi += 1) {
+        try scene.tree_3d.append(allocator, .{
+            .material = orb_mats[oi],
+            .centroid = orb_init[oi],
+            .shape = .{ .ellipsoid = .{ .radii = @splat(orb_radii[oi]) } },
+        });
+        orb_idx[oi] = @intCast(scene.tree_3d.items.items.len - 1);
+    }
+
     try scene.tree_3d.append(allocator, .{
         .material = 3,
         .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 } },
@@ -405,6 +443,22 @@ export fn _update(time: f32) void {
     }
 
     const t = time;
+    scene.tree_3d.items.items[orb_idx[0]].data.centroid = .{
+        0.35 + 0.75 * @cos(t * 0.55 + 0.4),
+        1.75 + 0.25 * @sin(t * 0.8),
+        -0.45 + 0.55 * @sin(t * 0.4 + 0.2),
+    };
+    scene.tree_3d.items.items[orb_idx[1]].data.centroid = .{
+        -0.85 + 0.55 * @cos(t * 0.5 + 2.0),
+        1.70 + 0.25 * @sin(t * 0.7 + 0.5),
+        0.35 + 0.45 * @sin(t * 0.47 + 1.0),
+    };
+    scene.tree_3d.items.items[orb_idx[2]].data.centroid = .{
+        1.05 + 0.40 * @sin(t * 0.45 + 1.0),
+        2.15 + 0.25 * @cos(t * 0.6),
+        -0.95 + 0.35 * @cos(t * 0.5),
+    };
+
     scene.tree_3d.items.items[point_lights[0]].data.centroid = .{
         2.5 * grid_scale * @cos(t * 0.9),
         2.0 * grid_scale + 0.6 * grid_scale * @sin(t * 1.3),

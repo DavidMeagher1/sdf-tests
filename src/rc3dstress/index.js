@@ -26,11 +26,30 @@ const rcParams = {
     levels: Math.max(1, Math.min(8, parseInt(params.get("levels") ?? "4", 10) || 4)),
     t0: Math.max(0.05, Math.min(8.0, parseFloat(params.get("t0") ?? "1.0") || 1.0)),
 };
+const emitCount = Math.max(0, Math.min(64, parseInt(params.get("emit") ?? "0", 10) || 0));
+const VIEW_NAMES = ["final", "indirect", "direct", "ref final", "ref indirect", "diff"];
+const rviewParam = params.get("rview") ?? "final";
+const initialView = Math.max(0, VIEW_NAMES.indexOf(rviewParam));
+const initialRefMode = params.get("mode") === "ref" || params.get("ref") === "1";
+const initialPaused = params.get("paused") === "1" || initialRefMode;
+const srcParam = params.get("src") ?? "both";
 const state = {
     n: rampMode ? 1 : nMax,
     rcEnabled: params.get("rc") !== "0",
-    viewMode: params.get("rview") === "indirect" ? 1 : params.get("rview") === "direct" ? 2 : 0,
+    viewMode: initialView,
+    paused: initialPaused || initialView >= 3,
+    simTime: parseFloat(params.get("time") ?? "0") || 0,
+    refMode: initialRefMode,
+    sourceMode: srcParam === "emitters" ? 1 : srcParam === "lights" ? 2 : 0,
+    countersOn: params.get("counters") === "1" || initialRefMode,
 };
+const SOURCE_NAMES = ["both", "emitters", "lights"];
+const MAX_REF_SAMPLES = 256;
+const REF_SPP = 4;
+let refSamples = 0;
+let lastRefTime = NaN;
+let lastCompare = null;
+let lastCounters = null;
 const RAMP_HOLD_MS = Math.max(1000, Math.min(6000, parseInt(params.get("hold") ?? "2500", 10) || 2500));
 const RAMP_SEQ = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 const ramp = {
@@ -53,6 +72,7 @@ if (rampMode) state.n = ramp.steps[0];
 instance.exports._set_closeup(closeup ? 1 : 0);
 instance.exports._set_scale(scale);
 instance.exports._set_rc(rcParams.w0, rcParams.h0, rcParams.az0, rcParams.pol0, rcParams.levels, rcParams.t0);
+instance.exports._set_emit(emitCount);
 // Build once before device setup so tile_bytes()/camera dimensions are valid
 // when buffers are created (same order as the current stress page).
 instance.exports._init(state.n);
@@ -71,9 +91,11 @@ let appBindGroupLayout, appBindGroup, rcBindGroupLayout, rcBindGroup, compBindGr
 let staticBakePipeline, dynamicBakePipeline, primaryPipeline, halfPrepPipeline, shadowPipeline, lightPipeline, compPipeline;
 let rcPipelines = {};
 let uniformBuffer, programBuffer, materialsBuffer, volumeBuffer, tileBuffer, gbufBuffer, hitCountBuffer, halfHitBuffer, shadowBuffer;
-let rcBuf, rcGlobalsBuffer, rcMetaBuffer, compGlobalsBuffer, sceneTex;
-let resW = 720, resH = 480, shadowW = 360, shadowH = 240, lightCount = 4;
+let rcBuf, rcGlobalsBuffer, rcMetaBuffer, compGlobalsBuffer, sceneTex, counterBuffer, countersReadBuf = null;
+let countersBusy = false;
+let resW = 720, resH = 480, shadowW = 360, shadowH = 240;
 let totalTexels = 0, totalProbes = 0, rcMeta = [];
+let outIndOff = 0, outEmiOff = 0, outRefOff = 0, refAccOff = 0;
 let shaderLog = "";
 
 let querySet = null, tsResolveBuf = null;
@@ -90,7 +112,7 @@ let lastFrameNow = 0;
 
 const rcGlobalsBytes = new ArrayBuffer(256 * 8);
 const rcGlobalsU32 = new Uint32Array(rcGlobalsBytes);
-const compGlobalsBytes = new ArrayBuffer(16);
+const compGlobalsBytes = new ArrayBuffer(32);
 const compGlobalsU32 = new Uint32Array(compGlobalsBytes);
 
 if (!navigator.gpu) throw new Error("WebGPU is not supported in this browser.");
@@ -162,8 +184,9 @@ async function initWebGPU() {
             { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
             { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-            { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 32 } },
+            { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 64 } },
             { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 512 } },
+            { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
         ],
     });
     const rcPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [rcBindGroupLayout] });
@@ -172,7 +195,7 @@ async function initWebGPU() {
         entries: [
             { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
             { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
-            { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: 16 } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: 32 } },
         ],
     });
     const compPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compBindGroupLayout] });
@@ -183,7 +206,7 @@ async function initWebGPU() {
     primaryPipeline = cp(appPipelineLayout, appModule, "primaryMain");
     halfPrepPipeline = cp(appPipelineLayout, appModule, "halfPrepMain");
     shadowPipeline = cp(appPipelineLayout, appModule, "shadowFlatMain");
-    for (const name of ["probePrepMain", "fillMain", "mergeMain", "probeIrrMain", "resolveMain"]) {
+    for (const name of ["probePrepMain", "fillMain", "mergeMain", "probeIrrMain", "resolveMain", "refMain", "refResolveMain"]) {
         rcPipelines[name] = cp(rcPipelineLayout, rcModule, name);
     }
 
@@ -224,7 +247,9 @@ async function initWebGPU() {
 
     rcGlobalsBuffer = device.createBuffer({ size: 256 * 8, usage: S.UNIFORM | S.COPY_DST });
     rcMetaBuffer = device.createBuffer({ size: Math.max(instance.exports.rc_meta_bytes(), 16), usage: S.UNIFORM | S.COPY_DST });
-    compGlobalsBuffer = device.createBuffer({ size: 16, usage: S.UNIFORM | S.COPY_DST });
+    compGlobalsBuffer = device.createBuffer({ size: 32, usage: S.UNIFORM | S.COPY_DST });
+    counterBuffer = device.createBuffer({ size: 16, usage: S.STORAGE | S.COPY_SRC | S.COPY_DST });
+    countersReadBuf = device.createBuffer({ size: 16, usage: S.COPY_DST | S.MAP_READ });
     sceneTex = device.createTexture({
         size: [resW, resH],
         format: "rgba16float",
@@ -251,7 +276,16 @@ async function initWebGPU() {
         if (e.code === "KeyG") {
             state.rcEnabled = !state.rcEnabled;
         } else if (e.code === "KeyV") {
-            state.viewMode = (state.viewMode + 1) % 3;
+            setView(state.viewMode + 1);
+        } else if (e.code === "Space") {
+            togglePause();
+            e.preventDefault();
+        } else if (e.code === "KeyB") {
+            setRefMode(!state.refMode);
+        } else if (e.code === "KeyX") {
+            setSourceMode((state.sourceMode + 1) % 3);
+        } else if (e.code === "KeyM") {
+            compare();
         }
     });
 
@@ -263,6 +297,17 @@ async function initWebGPU() {
             n: state.n,
             rcEnabled: state.rcEnabled,
             viewMode: state.viewMode,
+            viewName: VIEW_NAMES[state.viewMode],
+            paused: state.paused,
+            simTime: state.simTime,
+            refMode: state.refMode,
+            refSamples,
+            sourceMode: state.sourceMode,
+            sourceName: SOURCE_NAMES[state.sourceMode],
+            emitCount,
+            countersOn: state.countersOn,
+            counters: lastCounters,
+            lastCompare,
             rcParams,
             totalTexels,
             totalProbes,
@@ -276,8 +321,15 @@ async function initWebGPU() {
             closeup,
         }),
         setN: (n) => { if (!ramp.active) initScene(Math.max(1, Math.min(32, n | 0))); },
-        setView: (v) => { state.viewMode = ((v % 3) + 3) % 3; },
+        setView,
         setRc: (on) => { state.rcEnabled = !!on; },
+        setPause: (p) => { setPause(p); },
+        togglePause,
+        setTime: (t) => { state.simTime = t; lastRefTime = NaN; lastCompare = null; },
+        setRefMode,
+        setSourceMode,
+        compare,
+        readCounters,
     };
 }
 
@@ -317,16 +369,20 @@ function initScene(n) {
     device.queue.writeBuffer(rcMetaBuffer, 0, metaBytes);
     const probeDataOff = totalTexels;
     const probeIrrOff = probeDataOff + totalProbes * 2;
-    const outOff = probeIrrOff + totalProbes;
-    const totalVec4 = outOff + resW * resH;
+    outIndOff = probeIrrOff + totalProbes;
+    const nPix = resW * resH;
+    outEmiOff = outIndOff + nPix;
+    outRefOff = outEmiOff + nPix;
+    refAccOff = outRefOff + nPix;
+    const totalVec4 = refAccOff + nPix;
     const needed = totalVec4 * 16;
     if (!rcBuf || rcBuf.size !== needed) {
         if (rcBuf) rcBuf.destroy();
-        rcBuf = device.createBuffer({ size: needed, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        rcBuf = device.createBuffer({ size: needed, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
         rebuildBindGroups();
     }
-    // Comp globals get outOff each frame; bind group references rcBuf.
-    if (compBindGroup) compBindGroup = null;
+    // Comp globals get offsets each frame; bind group references rcBuf.
+    compBindGroup = null;
     compBindGroup = device.createBindGroup({
         layout: compBindGroupLayout,
         entries: [
@@ -335,7 +391,10 @@ function initScene(n) {
             { binding: 2, resource: { buffer: compGlobalsBuffer } },
         ],
     });
-    // Reset ramp step timing when scene changes.
+    // Reset reference accumulation and ramp timing when the scene changes.
+    lastRefTime = NaN;
+    refSamples = 0;
+    lastCompare = null;
     ramp.stepStart = 0;
     ramp.lastNow = 0;
     ramp.frames = 0;
@@ -370,11 +429,110 @@ function rebuildBindGroups() {
                 { binding: 5, resource: { buffer: gbufBuffer } },
                 { binding: 6, resource: { buffer: hitCountBuffer } },
                 { binding: 7, resource: { buffer: rcBuf } },
-                { binding: 8, resource: { buffer: rcGlobalsBuffer, offset: 0, size: 32 } },
+                { binding: 8, resource: { buffer: rcGlobalsBuffer, offset: 0, size: 64 } },
                 { binding: 9, resource: { buffer: rcMetaBuffer, offset: 0, size: Math.max(instance.exports.rc_meta_bytes(), 16) } },
+                { binding: 10, resource: { buffer: counterBuffer } },
             ],
         });
     }
+}
+
+function setView(v) {
+    state.viewMode = ((v % 6) + 6) % 6;
+    if (state.viewMode >= 3) state.paused = true;
+    lastCompare = null;
+}
+function togglePause() {
+    state.paused = !state.paused;
+    lastRefTime = NaN;
+    lastCompare = null;
+}
+function setPause(p) {
+    state.paused = !!p;
+    lastRefTime = NaN;
+    lastCompare = null;
+}
+function setRefMode(on) {
+    state.refMode = !!on;
+    if (state.refMode) state.paused = true;
+    lastRefTime = NaN;
+    lastCompare = null;
+}
+function setSourceMode(m) {
+    state.sourceMode = ((m % 3) + 3) % 3;
+    lastRefTime = NaN;
+    lastCompare = null;
+}
+
+function readCounters() {
+    if (countersBusy || !counterBuffer) return;
+    countersBusy = true;
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(counterBuffer, 0, countersReadBuf, 0, 16);
+    device.queue.submit([enc.finish()]);
+    countersReadBuf.mapAsync(GPUMapMode.READ).then(() => {
+        lastCounters = Array.from(new Uint32Array(countersReadBuf.getMappedRange()));
+        countersReadBuf.unmap();
+        countersBusy = false;
+    }).catch(() => { countersBusy = false; });
+}
+
+async function compare() {
+    if (!device) return null;
+    const bytes = resW * resH * 16;
+    const S = GPUBufferUsage;
+    const a = device.createBuffer({ size: bytes, usage: S.COPY_DST | S.MAP_READ });
+    const b = device.createBuffer({ size: bytes, usage: S.COPY_DST | S.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(rcBuf, outIndOff * 16, a, 0, bytes);
+    enc.copyBufferToBuffer(rcBuf, outRefOff * 16, b, 0, bytes);
+    device.queue.submit([enc.finish()]);
+    await a.mapAsync(GPUMapMode.READ);
+    await b.mapAsync(GPUMapMode.READ);
+    const fa = new Float32Array(a.getMappedRange());
+    const fb = new Float32Array(b.getMappedRange());
+    const exp = 1.6;
+    let sumAbs = 0, sumSq = 0, maxAbs = 0, sumLin = 0;
+    const count = resW * resH * 3;
+    const worst = [];
+    for (let i = 0; i < resW * resH; i++) {
+        let pd = 0;
+        for (let c = 0; c < 3; c++) {
+            const ca = Math.max(fa[i * 4 + c], 0);
+            const cb = Math.max(fb[i * 4 + c], 0);
+            const va = Math.pow(1 - Math.exp(-ca * exp), 1 / 2.2) * 255;
+            const vb = Math.pow(1 - Math.exp(-cb * exp), 1 / 2.2) * 255;
+            const d = Math.abs(va - vb);
+            sumAbs += d;
+            sumSq += d * d;
+            sumLin += Math.abs(ca - cb);
+            pd += d;
+            if (d > maxAbs) maxAbs = d;
+        }
+        pd /= 3;
+        if (worst.length < 6 || pd > worst[worst.length - 1].d) {
+            worst.push({ x: i % resW, y: (i / resW) | 0, d: +pd.toFixed(1), rc: Array.from(fa.subarray(i * 4, i * 4 + 3)).map(v => +v.toFixed(4)), ref: Array.from(fb.subarray(i * 4, i * 4 + 3)).map(v => +v.toFixed(4)) });
+            worst.sort((p, q) => q.d - p.d);
+            if (worst.length > 6) worst.pop();
+        }
+    }
+    a.unmap(); b.unmap(); a.destroy(); b.destroy();
+    lastCompare = {
+        meanAbs: sumAbs / count,
+        rmse: Math.sqrt(sumSq / count),
+        maxAbs,
+        linearMeanAbs: sumLin / count,
+        rcSamples: refSamples,
+        refSamples,
+        sourceMode: state.sourceMode,
+        sourceName: SOURCE_NAMES[state.sourceMode],
+        viewMode: state.viewMode,
+        n: state.n,
+        closeup,
+        worst,
+    };
+    console.log("RC3D stress compare", JSON.stringify(lastCompare));
+    return lastCompare;
 }
 
 function passOpts(label) {
@@ -389,14 +547,15 @@ function passOpts(label) {
 }
 
 function frame(now) {
-    const dt = now - lastFrameNow;
+    const dt = lastFrameNow === 0 ? 0 : now - lastFrameNow;
     lastFrameNow = now;
     if (ramp.active && !ramp.halted && !ramp.done && ramp.stepStart !== 0) {
         if (dt > 0 && dt < 2000) ramp.worstMs = Math.max(ramp.worstMs, dt);
     }
 
     cameraControls.update(now);
-    instance.exports._update(now * 0.001);
+    if (!state.paused) state.simTime += dt * 0.001;
+    instance.exports._update(state.simTime);
 
     const programSize = instance.exports.program_bytes();
     if (programSize > 0 && programSize <= programBuffer.size) {
@@ -415,30 +574,69 @@ function frame(now) {
     const lightCountNow = Math.max(1, camNow.getUint32(104, true));
     const volDim = [camNow.getUint32(80, true), camNow.getUint32(84, true), camNow.getUint32(88, true)];
 
-    // RC globals: slot 0 + merge slots.
+    // Reference accumulation state (only advances while paused).
+    const wantRef = state.refMode || state.viewMode >= 3;
+    const collectCounters = state.countersOn || wantRef;
+    let doRef = false;
+    let refBase = 0;
+    let clearRef = false;
+    if (wantRef) {
+        if (state.paused) {
+            if (state.simTime !== lastRefTime) {
+                clearRef = true;
+                lastRefTime = state.simTime;
+                refSamples = 0;
+                lastCompare = null;
+            }
+            if (refSamples < MAX_REF_SAMPLES) {
+                doRef = true;
+                refBase = refSamples;
+                refSamples = Math.min(MAX_REF_SAMPLES, refSamples + REF_SPP);
+            }
+        } else {
+            lastRefTime = NaN;
+            refSamples = 0;
+        }
+    } else {
+        lastRefTime = NaN;
+        refSamples = 0;
+    }
+
+    // RC globals: slot 0 + merge slots (4 vec4 per slot).
     rcGlobalsU32.fill(0);
     rcGlobalsU32[0] = totalTexels;
     rcGlobalsU32[1] = totalProbes;
     rcGlobalsU32[2] = totalTexels;
     rcGlobalsU32[3] = totalTexels + totalProbes * 2;
-    rcGlobalsU32[4] = totalTexels + totalProbes * 3;
+    rcGlobalsU32[4] = outIndOff;
     rcGlobalsU32[5] = rcParams.levels;
+    rcGlobalsU32[7] = state.sourceMode;
+    rcGlobalsU32[8] = outEmiOff;
+    rcGlobalsU32[9] = outRefOff;
+    rcGlobalsU32[10] = refAccOff;
+    rcGlobalsU32[11] = collectCounters ? 1 : 0;
+    rcGlobalsU32[12] = doRef ? refBase : 0;
+    rcGlobalsU32[13] = REF_SPP;
     for (let s = 1; s < rcParams.levels; s++) {
-        rcGlobalsU32.copyWithin(s * 64, 0, 8);
+        rcGlobalsU32.copyWithin(s * 64, 0, 16);
         rcGlobalsU32[s * 64 + 6] = s - 1;
     }
     device.queue.writeBuffer(rcGlobalsBuffer, 0, rcGlobalsBytes);
-    const outOff = totalTexels + totalProbes * 3;
     const effView = state.rcEnabled ? state.viewMode : 2;
-    compGlobalsU32[0] = outOff;
+    compGlobalsU32[0] = outIndOff;
     compGlobalsU32[1] = effView;
-    compGlobalsU32[2] = 0;
-    compGlobalsU32[3] = 0;
+    compGlobalsU32[2] = outEmiOff;
+    compGlobalsU32[3] = outRefOff;
+    compGlobalsU32[4] = state.rcEnabled ? 1 : 0;
+    compGlobalsU32[5] = 0;
+    compGlobalsU32[6] = 0;
+    compGlobalsU32[7] = 0;
     device.queue.writeBuffer(compGlobalsBuffer, 0, compGlobalsBytes);
 
     const encoder = device.createCommandEncoder();
     tsNext = 0;
     tsRecs = [];
+    if (collectCounters) encoder.clearBuffer(counterBuffer, 0, 16);
     const dispatch = (label, pipeline, groupsX, groupsY, groupsZ, dynOffset, group) => {
         const pass = encoder.beginComputePass(passOpts(label));
         pass.setPipeline(pipeline);
@@ -465,6 +663,11 @@ function frame(now) {
         const m0 = rcMeta[0];
         dispatch("irr", rcPipelines.probeIrrMain, Math.ceil((m0.w * m0.h) / 64), 1, 1, 0, rcBindGroup);
         dispatch("resolve", rcPipelines.resolveMain, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, 0, rcBindGroup);
+    }
+    if (wantRef) {
+        if (clearRef) encoder.clearBuffer(rcBuf, refAccOff * 16, resW * resH * 16);
+        if (doRef) dispatch("ref", rcPipelines.refMain, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, 0, rcBindGroup);
+        dispatch("refResolve", rcPipelines.refResolveMain, Math.ceil(resW / 8), Math.ceil(resH / 8), 1, 0, rcBindGroup);
     }
     dispatch("halfPrep", halfPrepPipeline, Math.ceil(shadowW / 8), Math.ceil(shadowH / 8), 1, undefined, appBindGroup);
     dispatch("shadow", shadowPipeline, Math.ceil(shadowW / 8), Math.ceil(shadowH / 8), 6, undefined, appBindGroup);
@@ -517,17 +720,22 @@ function frame(now) {
         const recs = tsRecs.slice();
         slot.buf.mapAsync(GPUMapMode.READ).then(() => {
             const t = new BigUint64Array(slot.buf.getMappedRange());
-            const acc = { bake: 0, primary: 0, shadow: 0, rc: 0, scene: 0, comp: 0 };
+            const acc = { bake: 0, primary: 0, shadow: 0, rc: 0, scene: 0, comp: 0, ref: 0, prep: 0, fill: 0, merge: 0, irr: 0, resolve: 0 };
             for (const [name, i0, i1] of recs) {
                 const ms = Number(t[i1] - t[i0]) / 1e6;
                 if (name === "bakeStatic" || name === "bakeDynamic") acc.bake += ms;
                 else if (name === "primary") acc.primary += ms;
                 else if (name === "halfPrep" || name === "shadow") acc.shadow += ms;
-                else if (name === "probePrep" || name === "fill" || name === "merge" || name === "irr" || name === "resolve") acc.rc += ms;
+                else if (name === "probePrep") { acc.rc += ms; acc.prep += ms; }
+                else if (name === "fill") { acc.rc += ms; acc.fill += ms; }
+                else if (name === "merge") { acc.rc += ms; acc.merge += ms; }
+                else if (name === "irr") { acc.rc += ms; acc.irr += ms; }
+                else if (name === "resolve") { acc.rc += ms; acc.resolve += ms; }
+                else if (name === "ref" || name === "refResolve") acc.ref += ms;
                 else if (name === "sceneRender") acc.scene += ms;
                 else if (name === "composite") acc.comp += ms;
             }
-            acc.total = acc.bake + acc.primary + acc.shadow + acc.rc + acc.scene + acc.comp;
+            acc.total = acc.bake + acc.primary + acc.shadow + acc.rc + acc.scene + acc.comp + acc.ref;
             gpuMs = acc;
             if (ramp.active && !ramp.halted && !ramp.done) {
                 ramp.gpuSamples.push(acc.total);
@@ -583,13 +791,27 @@ function frame(now) {
     statsFrames++;
     if (statsStart === 0) statsStart = now;
     if (now - statsStart >= 500) {
+        if (collectCounters) readCounters();
         const fps = (statsFrames * 1000 / (now - statsStart)).toFixed(1);
         const instrCount = instance.exports.program_bytes() / 80;
-        const viewName = ["final", "indirect", "direct"][effView];
+        const viewName = VIEW_NAMES[effView];
         let txt = `${shaderLog}${fps} fps  ${resLabel} scale ${scale}  grid ${state.n}x${state.n}${closeup ? " closeup" : ""}  ${instrCount} instr  ${staticCount}+${dynamicCount} bricks  volume ${volDim.join("x")}\n`;
-        txt += `RC ${state.rcEnabled ? "on" : "off"}  view=${viewName}  ${rcParams.levels} cascades  ${totalTexels} texels  ${totalProbes} probes  t0=${rcParams.t0}\n`;
+        txt += `RC ${state.rcEnabled ? "on" : "off"}  view=${viewName}  ${state.paused ? "paused" : "playing"} t=${state.simTime.toFixed(2)}  src=${SOURCE_NAMES[state.sourceMode]}  emitGrid=${emitCount}  ${rcParams.levels} cascades  ${totalTexels} texels  ${totalProbes} probes  t0=${rcParams.t0}\n`;
         if (gpuMs) {
-            txt += `GPU ${gpuMs.total.toFixed(2)} ms: bake ${gpuMs.bake.toFixed(2)}, primary ${gpuMs.primary.toFixed(2)}, rc ${gpuMs.rc.toFixed(2)}, shadow ${gpuMs.shadow.toFixed(2)}, scene ${gpuMs.scene.toFixed(2)}, comp ${gpuMs.comp.toFixed(2)}\n`;
+            txt += `GPU ${gpuMs.total.toFixed(2)} ms: bake ${gpuMs.bake.toFixed(2)}, primary ${gpuMs.primary.toFixed(2)}, rc ${gpuMs.rc.toFixed(2)} [prep ${gpuMs.prep.toFixed(2)} fill ${gpuMs.fill.toFixed(2)} merge ${gpuMs.merge.toFixed(2)} irr ${gpuMs.irr.toFixed(2)} res ${gpuMs.resolve.toFixed(2)}], shadow ${gpuMs.shadow.toFixed(2)}, scene ${gpuMs.scene.toFixed(2)}, comp ${gpuMs.comp.toFixed(2)}`;
+            if (gpuMs.ref > 0) txt += `, ref ${gpuMs.ref.toFixed(2)}`;
+            txt += "\n";
+        }
+        if (wantRef) {
+            txt += `ref ${refSamples}/${MAX_REF_SAMPLES} spp${state.paused ? "" : " (pause with Space to accumulate)"}`;
+            if (lastCompare) {
+                const c = lastCompare;
+                txt += `  compare: mean|d| ${c.meanAbs.toFixed(2)}/255  rmse ${c.rmse.toFixed(2)}  max ${c.maxAbs.toFixed(1)}  (src=${c.sourceName}, n=${c.n})`;
+            }
+            txt += "\n";
+        }
+        if (lastCounters && collectCounters) {
+            txt += `counters: fillRays ${lastCounters[0]}  hits ${lastCounters[1]}  emitterHits ${lastCounters[2]}  activeProbes ${lastCounters[3]}\n`;
         }
         if (ramp.active || ramp.log.length > 0) {
             const last = ramp.log[ramp.log.length - 1];

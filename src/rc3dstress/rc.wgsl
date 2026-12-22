@@ -56,10 +56,13 @@ struct Material {
 
 struct RcGlobals {
     dims: vec4u, // total_texels, total_probes, probe_data_offset, probe_irr_offset
-    out: vec4u,  // out_rc_offset, levels, active_cascade, unused
+    out: vec4u,  // out_ind_offset, levels, active_cascade, source_mode (0 both, 1 emitters, 2 lights)
+    aux: vec4u,  // out_emi_offset, out_ref_offset, ref_acc_offset, dbg_counters_flag
+    refcfg: vec4u,  // ref_base, ref_spp, unused, unused
 };
 
 @group(0) @binding(8) var<uniform> RG: RcGlobals;
+@group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
 
 struct CascadeMeta3 {
     offset: u32,
@@ -90,8 +93,20 @@ const K_HEADER: u32 = 11u;
 const HIT_EPS_BRICK: f32 = 0.06;
 const MIN_STEP_BRICK: f32 = 0.035;
 const PROBE_OFFSET: f32 = 0.10;
-const MAX_INTERVAL_ITERS: u32 = 64u;
-const MAX_CELL_SKIPS: u32 = 64u;
+const MAX_INTERVAL_ITERS: u32 = 128u;
+const MAX_CELL_SKIPS: u32 = 128u;
+const EMIT_FIRST: u32 = 10u;
+const EMIT_LAST: u32 = 12u;
+const EMIT_STRENGTH: f32 = 1.5;
+const REF_SPP_MAX: f32 = 256.0;
+
+fn materialEmission(mat: u32) -> vec3f {
+    let matCount = arrayLength(&materials);
+    if (mat >= EMIT_FIRST && mat <= EMIT_LAST && mat < matCount) {
+        return materials[mat].albedo.rgb * EMIT_STRENGTH;
+    }
+    return vec3f(0.0);
+}
 
 fn sampleBrickGrad(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> vec4f {
     let base = slot * BRICK_STRIDE;
@@ -136,54 +151,68 @@ fn sampleBrickMat(slot: u32, fp: vec3f, cell3: vec3u) -> u32 {
     return volume[slot * BRICK_STRIDE + local * 2u + 1u];
 }
 
-// Direct source radiance at a bounce hit (emission-free stress materials):
-// directional + point lights, Lambertian albedo, no per-hit shadow occlusion.
-fn sourceRadianceStress(p: vec3f, n: vec3f, mat: u32) -> vec3f {
+// Direct + emissive source radiance at a bounce hit. source_mode:
+// 0 = lights + emitters, 1 = emitters only, 2 = lights only. Light visibility
+// is unshadowed for bounce rays (shadowed direct remains in the app shader).
+fn sourceRadianceStress(p: vec3f, n: vec3f, mat: u32, source_mode: u32) -> vec3f {
     let matCount = arrayLength(&materials);
     let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
-    let count = arrayLength(&program);
-    if (count == 0u) { return vec3f(0.0); }
-    let hdr = program[0];
-    if (hdr.kind != K_HEADER) { return vec3f(0.0); }
-    let lightStart = hdr._pad.y;
-    if (lightStart > count) { return vec3f(0.0); }
-    var lit = vec3f(0.0);
-    for (var i = lightStart; i < count; i++) {
-        let ins = program[i];
-        if (ins.kind < 9u) { continue; }
-        var l: vec3f;
-        var att = 1.0;
-        if (ins.kind == 10u) {
-            let d = ins.params1.xyz;
-            let dl = length(d);
-            if (dl < 1e-4) { continue; }
-            l = d / dl;
-        } else {
-            let to = ins.centroid.xyz - p;
-            let dist = length(to);
-            l = to / max(dist, 1e-4);
-            let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
-            att = w * w / max(dist * dist, 0.01);
-        }
-        let ndl = max(dot(n, l), 0.0);
-        if (ndl <= 0.0) { continue; }
-        let weight = ins.params0.x * att * ndl;
-        if (weight < 0.01) { continue; }
-        let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
-        lit += color * weight;
+    var emission = vec3f(0.0);
+    if (source_mode != 2u) {
+        emission = materialEmission(mat);
     }
-    return albedo * lit;
+    var lit = vec3f(0.0);
+    let count = arrayLength(&program);
+    if (source_mode != 1u && count > 0u) {
+        let hdr = program[0];
+        if (hdr.kind == K_HEADER) {
+            let lightStart = hdr._pad.y;
+            if (lightStart <= count) {
+                for (var i = lightStart; i < count; i++) {
+                    let ins = program[i];
+                    if (ins.kind < 9u) { continue; }
+                    var l: vec3f;
+                    var att = 1.0;
+                    if (ins.kind == 10u) {
+                        let d = ins.params1.xyz;
+                        let dl = length(d);
+                        if (dl < 1e-4) { continue; }
+                        l = d / dl;
+                    } else {
+                        let to = ins.centroid.xyz - p;
+                        let dist = length(to);
+                        l = to / max(dist, 1e-4);
+                        let w = clamp(1.0 - dist * ins.params0.y, 0.0, 1.0);
+                        att = w * w / max(dist * dist, 0.01);
+                    }
+                    let ndl = max(dot(n, l), 0.0);
+                    if (ndl <= 0.0) { continue; }
+                    let weight = ins.params0.x * att * ndl;
+                    if (weight < 0.01) { continue; }
+                    let color = materials[min(ins.material, matCount - 1u)].albedo.rgb;
+                    lit += color * weight;
+                }
+            }
+        }
+    }
+    return emission + albedo * lit;
 }
+
+struct TraceRes {
+    rgb: vec3f,
+    alpha: f32,
+    mat: u32,
+    hit: bool,
+};
 
 // Traces radiance interval [t0, t1] from ro along dir through the sparse brick
 // atlas: empty cells are skipped by cell-boundary jumps, occupied cells are
-// sphere-traced with their trilinear brick SDF. Returns (radiance.rgb,
-// transparency); opaque hit alpha 0.
-fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> vec4f {
+// sphere-traced with their trilinear brick SDF.
+fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> TraceRes {
     let dim = camera.vol_dim.xyz;
     let bd = camera.brick_dim.xyz;
     if (dim.x == 0u || dim.y == 0u || dim.z == 0u || bd.x == 0u || bd.y == 0u || bd.z == 0u) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return TraceRes(vec3f(0.0), 1.0, 0u, false);
     }
     let mn = camera.vol_min.xyz;
     let sz = camera.vol_size.xyz;
@@ -201,7 +230,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> vec4f {
     let t_start = max(max(t_enter, t0), 0.0);
     let t_end = min(t_exit, t1);
     if (t_end <= t_start) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return TraceRes(vec3f(0.0), 1.0, 0u, false);
     }
     let invL = select(1.0 / dir, vec3f(0.0), abs(dir) < vec3f(1e-6));
     var t = t_start;
@@ -254,7 +283,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> vec4f {
                 if (dot(n, dir) > 0.0) { n = -n; }
             }
             let mat = sampleBrickMat(slot, fp, cell3);
-            return vec4f(sourceRadianceStress(hp, n, mat), 0.0);
+            return TraceRes(sourceRadianceStress(hp, n, mat, RG.out.w), 0.0, mat, true);
         }
         let basef = vec3f(cell3 << vec3u(3u));
         let cmin = mn + (basef + vec3f(0.5)) * vox;
@@ -264,7 +293,7 @@ fn traceIntervalBricks(ro: vec3f, dir: vec3f, t0: f32, t1: f32) -> vec4f {
         let step = max(d, MIN_STEP_BRICK);
         t += min(step, max(texit, 0.002) + 0.002);
     }
-    return vec4f(0.0, 0.0, 0.0, 1.0);
+    return TraceRes(vec3f(0.0), 1.0, 0u, false);
 }
 
 fn simWeight(ppos: vec3f, pn: vec3f, cpos: vec4f, cn: vec4f, tol: f32) -> f32 {
@@ -328,6 +357,9 @@ fn probePrepMain(@builtin(global_invocation_id) gid: vec3u) {
     let gn = gbuf[base + 1u];
     rc_buf[poff] = vec4f(gp.xyz, 1.0);
     rc_buf[poff + 1u] = vec4f(gn.xyz, 0.0);
+    if (RG.aux.w != 0u) {
+        atomicAdd(&counters[3], 1u);
+    }
 }
 
 // Fill every cascade texel by tracing its world-space interval against the
@@ -359,7 +391,17 @@ fn fillMain(@builtin(global_invocation_id) gid: vec3u) {
     let st = sin(th);
     let dir = vec3f(st * cos(az), cos(th), st * sin(az));
     let ro = pp.xyz + pn.xyz * PROBE_OFFSET;
-    rc_buf[idx] = traceIntervalBricks(ro, dir, m.t0, m.t1);
+    let res = traceIntervalBricks(ro, dir, m.t0, m.t1);
+    rc_buf[idx] = vec4f(res.rgb, res.alpha);
+    if (RG.aux.w != 0u) {
+        atomicAdd(&counters[0], 1u);
+        if (res.hit) {
+            atomicAdd(&counters[1], 1u);
+            if (res.mat >= EMIT_FIRST && res.mat <= EMIT_LAST) {
+                atomicAdd(&counters[2], 1u);
+            }
+        }
+    }
 }
 
 // Merges cascade ci+1 into cascade ci in place. RG.out.z selects ci.
@@ -534,7 +576,8 @@ fn sampleProbeIrr(pos: vec3f, n: vec3f, screen_pos: vec2f, depth: f32) -> vec3f 
     return vec3f(0.0);
 }
 
-// Full-res indirect contribution = albedo(layer 0) * probe irradiance.
+// Full-res RC indirect contribution = albedo(layer 0) * probe irradiance;
+// also writes the layer-0 emission term for compositing the moving emitters.
 @compute @workgroup_size(8, 8)
 fn resolveMain(@builtin(global_invocation_id) gid: vec3u) {
     let rw = u32(camera.res.x);
@@ -542,8 +585,10 @@ fn resolveMain(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= rw || gid.y >= rh) { return; }
     let idx = gid.x + gid.y * rw;
     let outIdx = RG.out.x + idx;
+    let emiIdx = RG.aux.x + idx;
     if (hitCount[idx] == 0u) {
         rc_buf[outIdx] = vec4f(0.0, 0.0, 0.0, 1.0);
+        rc_buf[emiIdx] = vec4f(0.0, 0.0, 0.0, 1.0);
         return;
     }
     let base = idx * MAX_HITS * 2u;
@@ -557,5 +602,74 @@ fn resolveMain(@builtin(global_invocation_id) gid: vec3u) {
     let px = vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
     let depth = cameraDepth(pos);
     let ind = sampleProbeIrr(pos, n, px, depth);
+    rc_buf[outIdx] = vec4f(max(albedo * ind, vec3f(0.0)), 1.0);
+    rc_buf[emiIdx] = vec4f(materialEmission(mat), 1.0);
+}
+
+fn hemisphereDir(n: vec3f, u1: f32, u2: f32) -> vec3f {
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.99);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    let r = sqrt(clamp(u1, 0.0, 1.0));
+    let phi = TAU * u2;
+    let local = vec3f(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u1)));
+    return normalize(t * local.x + b * local.y + n * local.z);
+}
+
+// Progressive brute-force reference for the indirect term: cosine-weighted
+// hemisphere samples from each G-buffer layer-0 surface traced against the
+// same sparse brick atlas and source model as the cascades, accumulated into
+// the ref_acc section (rgb sum, sample count).
+@compute @workgroup_size(8, 8)
+fn refMain(@builtin(global_invocation_id) gid: vec3u) {
+    let rw = u32(camera.res.x);
+    let rh = u32(camera.res.y);
+    if (gid.x >= rw || gid.y >= rh) { return; }
+    let idx = gid.x + gid.y * rw;
+    if (hitCount[idx] == 0u) { return; }
+    let base = idx * MAX_HITS * 2u;
+    let gp = gbuf[base];
+    let gn = gbuf[base + 1u];
+    let pos = gp.xyz;
+    let n = normalize(gn.xyz);
+    let spp = RG.refcfg.y;
+    let sbase = RG.refcfg.x;
+    let rot1 = fract(0.5 + f32(gid.x) * 0.7548776662 + f32(gid.y) * 0.5698402910);
+    let rot2 = fract(0.5 + f32(gid.x) * 0.5698402910 + f32(gid.y) * 0.4384471871);
+    let ro = pos + n * PROBE_OFFSET;
+    var sum = vec3f(0.0);
+    for (var s = 0u; s < spp; s = s + 1u) {
+        let k = f32(sbase + s);
+        let u1 = fract(rot1 + k * 0.7548776662);
+        let u2 = fract(rot2 + k * 0.5698402910);
+        let dir = hemisphereDir(n, u1, u2);
+        let res = traceIntervalBricks(ro, dir, 0.0, 60.0);
+        if (res.hit) {
+            sum = sum + res.rgb;
+        }
+    }
+    let aoff = RG.aux.z + idx;
+    let prev = rc_buf[aoff];
+    rc_buf[aoff] = vec4f(prev.rgb + sum, prev.a + f32(spp));
+}
+
+@compute @workgroup_size(8, 8)
+fn refResolveMain(@builtin(global_invocation_id) gid: vec3u) {
+    let rw = u32(camera.res.x);
+    let rh = u32(camera.res.y);
+    if (gid.x >= rw || gid.y >= rh) { return; }
+    let idx = gid.x + gid.y * rw;
+    let outIdx = RG.aux.y + idx;
+    if (hitCount[idx] == 0u) {
+        rc_buf[outIdx] = vec4f(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    let base = idx * MAX_HITS * 2u;
+    let gn = gbuf[base + 1u];
+    let mat = bitcast<u32>(gn.w);
+    let matCount = arrayLength(&materials);
+    let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+    let acc = rc_buf[RG.aux.z + idx];
+    let ind = acc.rgb / max(acc.a, 1.0);
     rc_buf[outIdx] = vec4f(max(albedo * ind, vec3f(0.0)), 1.0);
 }

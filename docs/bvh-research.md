@@ -989,3 +989,13 @@ docs/radiance-cascades-3d.md. At n=32 (1024 objects) the RC passes add
 ~1.2 ms (overview, ~99 fps total) and ~1.6 ms (closeup, ~68 fps total) with
 default 456k RC texels; atmosphere/bounce source is unshadowed direct.
 
+
+### 14.3 RC3D stress validation (updated)
+
+The RC3D stress page now includes 3 moving emissive orbs, optional emissive
+grid objects (?emit=N), source modes (both/emitters/lights), a progressive
+brick-space hemisphere reference with view modes and readback compare, and
+fill-raymarch counters/per-pass timings. See docs/radiance-cascades-3d.md for
+performance and validation tables (n=32 overview ~97 fps, RC ~1.3 ms; closeup
+~57-64 fps, RC ~1.7-2 ms; indirect-view compare mean 7.4-9.0/255 at 256 spp).
+
