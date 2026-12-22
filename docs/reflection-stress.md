@@ -158,3 +158,26 @@ Default light scale 0.9, RC + reflections on. Four samples ~700 ms apart after
 - Known limits: the reflection loop still does not sample RC indirect at
   secondary hits (RC probes are screen-space anchored); single strongest
   specular child per bounce; bounce budget 3; brick voxel 0.10 m.
+
+## RC fill/resolve optimization + shadow fix (2026-12-22, `stress-tests`)
+
+After the shadow hatching fix (`fd35944`) and RC fill/resolve optimization
+(`68fc615`, details in `docs/radiance-cascades-3d.md`), the stress hall now
+meets the 90 fps target on the measured worst views (720x480, scale 1, one tab,
+3 samples, RC + reflections on, lights 0.9):
+
+| view | fps | total GPU ms | fill ms | rc ms | refl ms | shadow ms |
+|---|---:|---:|---:|---:|---:|---:|
+| n=3 default mirror | 111-120 | 7.27-7.67 | 0.92-1.05 | 2.03-2.10 | 1.70-1.77 | 0.52-0.92 |
+| n=3 back of room | 101-106 | 9.18-9.76 | 1.25-1.31 | 2.10-2.36 | 1.31-1.44 | 1.31-1.51 |
+| n=4 back of room | 95-98 | 9.83-9.96 | 1.18 | 2.03-2.10 | 1.64-1.84 | 1.31-1.38 |
+| n=5 default mirror | 110-119 | 8.13-8.19 | 0.98-1.05 | 1.97-2.10 | 1.84-1.97 | 0.92-1.05 |
+| n=5 back of room | 91-93 | 9.90-10.88 | 1.05-1.25 | 1.97-2.16 | 1.64-1.97 | 1.31-1.44 |
+
+Gallery `/web/`: 109-120 fps, total 7.47-8.32 ms (RC 1.31-1.57, fill
+0.66-0.79). Mirrors room on `feature/window-mirror-test`: close-up 119.9-120
+fps / total 6.75-7.27 ms / rc 2.16-2.36 ms; back view 120 fps / 6.88-7.21 ms.
+The older per-n table above predates these fixes and is kept as baseline
+history. Below-horizon RC fill skip was approved as a small quality trade-off;
+fixed-time screenshot diff vs pre-optimization baseline was mean abs 0.048-0.093
+out of 255 (0.02-0.03% of pixels >8/255).
