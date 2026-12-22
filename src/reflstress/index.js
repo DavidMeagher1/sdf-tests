@@ -575,11 +575,14 @@ async function initWebGPU() {
             const nodes = instance.exports._node_count();
             const instrs = instance.exports._instr_count();
             const lights = instance.exports._light_count();
+            const cpv = new DataView(instance.exports.memory.buffer, instance.exports.camera_ptr(), instance.exports.camera_len());
+            const cx = cpv.getFloat32(16, true), cy = cpv.getFloat32(20, true), cz = cpv.getFloat32(24, true);
             statsEl.textContent = [
                 `REFL STRESS  ${state.sceneName}  grid ${state.sceneMode}x${state.sceneMode}  n=${state.sceneMode}`,
                 `fps ${lastFps.toFixed(1)}   total GPU ${(g.total ?? 0).toFixed(2)} ms`,
                 `bake ${(g.bake ?? 0).toFixed(2)}  primary ${(g.primary ?? 0).toFixed(2)}  shadow ${(g.shadow ?? 0).toFixed(2)}  refl ${(g.refl ?? 0).toFixed(2)}  rc ${(g.rc ?? 0).toFixed(2)}  scene ${(g.scene ?? 0).toFixed(2)}  comp ${(g.comp ?? 0).toFixed(2)}`,
                 `refl ${state.reflEnabled ? "on" : "off"}  rc ${state.rcEnabled ? "on" : "off"}  lights ${lights}  lightScale ${instance.exports.light_scale_get().toFixed(2)}`,
+                `cam ${cx.toFixed(2)} ${cy.toFixed(2)} ${cz.toFixed(2)}  (back of room / near mirror = slowest)`,
                 `res ${resW}x${resH}  scale ${scale}  nodes ${nodes}  instrs ${instrs}`,
                 `vol ${volDim.join("x")}  bricks ${staticCount}+${dynamicCount} (${staticCount + dynamicCount}/8192)`,
                 `view: full-screen mirror  |  ?n=1..5  ?lights=  ?rc=0  ?refl=0  ?scale=(diagnostic)`,

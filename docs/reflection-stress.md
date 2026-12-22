@@ -49,6 +49,37 @@ reflection pass is the worst-case full-screen fill.
   (material 22 at top of back mirror, intensity 70 × light_scale, range 16,
   radius 0.2) + warm fill point (material 8, intensity 16 × light_scale).
 
+## Camera position sensitivity (back of room worst case)
+
+Moving the fly camera changes fps noticeably; reproduced at n=3 (4 samples
+each, wheel-forward/back along the view):
+
+| camera | view | fps | total GPU ms | refl ms | primary ms | shadow ms | rc ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `(0, 2.7, -4.15)` default | full-screen back mirror | 41.4–48.1 | 19.9–22.7 | 8.5–10.0 | 0.46–0.52 | 2.4–2.6 | 5.4–6.7 |
+| `(0, 4.2, 5.7)` mid-room | room + glass stack + mirror | 46.9–52.8 | 18.0–20.1 | 5.2–6.2 | 2.1–2.2 | 3.7–3.9 | 3.9–4.5 |
+| `(0, 4.85, 10.2)` back of room | whole room through panes | 39.8–42.8 | 22.3–25.6 | 10.9–12.1 | 1.4–1.5 | 3.4–4.3 | 3.7–4.4 |
+| `(0, 2.4, -6.13)` near mirror | full-screen mirror, max layers | 37.9–45.6 | 21.2–22.5 | 9.8–10.9 | — | — | 5.9–6.1 |
+
+Why back-of-room is slow: the camera sits behind all three rows of
+translucent panes, so most screen pixels' primary surface is glass/translucent
+metal (materials 18/16) plus many floating/contact objects and the far mirror.
+The primary G-buffer fills multiple alpha layers (primary 1.4-1.5 ms, shadow
+3.4-4.3 ms vs 0.5 / 2.5 on the mirror view), and `reflMain` runs the bounce
+loop for every visible surface pixel, so glass/object pixels across the whole
+view pay per-hit direct shading + 6-light cone shadows and alpha chains through
+the pane stack (`refl` 10.9-12.1 ms). Near-mirror is slow for the opposite
+reason: reflection rays funnel through the central pane/object stack (more
+alpha layers and reflective hits per ray). Mid-room is the cheapest of the
+three because reflection rays spread across walls/backdrop with one hit and
+fewer layers.
+
+The stats panel shows `cam x y z` in the overlay so camera-dependent numbers
+can be compared directly. This is a real finding for optimization work:
+`reflMain` currently runs for every primary hit pixel even when the surface's
+specular contribution is tiny (matte walls/floor, low-alpha glass), and each
+hit shades 6 lights with 24-step cone shadows.
+
 ## Measured (720x480, scale 1, one visible tab, GPU timestamps)
 
 Default light scale 0.9, RC + reflections on. Four samples ~700 ms apart after
