@@ -301,6 +301,29 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   final run 90.4-104.4 fps (GPU 8.52-10.03 ms, refl 1.51-1.77 ms; earlier
   feature run 106.6-120 fps). No console errors; 61/61 tests on `stress-tests`.
 
+## M11: Material transparency with metallic/emission (feature branch)
+
+- `feature/material-transparency` off `main` `94a8ae1`: alpha stays opacity
+  for all materials; added materials 16 (translucent blue metal, alpha .45,
+  metallic 1, roughness .16) and 17 (translucent warm emitter, alpha .45,
+  emission ×1.4) plus two showcase spheres near the camera at `(-3.6, 2.7,
+  7.1)` and `(3.6, 2.7, 7.1)` radius 0.62, and included 16/17 in
+  `grid_mats = {0,1,5,6,7,15,13,14,16,17}`.
+- Primary/direct shading already weighted diffuse/specular/emission and
+  composite reflections/RC diffuse by `weight = trans*alpha`; fixed bounce
+  sources in `src/web/rc.wgsl` and `src/web/refl.wgsl` to scale by opacity:
+  `opacity * (emission + diffuse*(shadowed direct))`, so transparent
+  emitters/metals do not over-feed indirect/reflected radiance. Single-hit
+  bounce approximation stays (no continuation through the shell).
+- Measured default scene after load (one visible tab): 88.5-99.5 fps, total
+  GPU 9.04-10.94 ms (reflect 1.57-1.77, RC 1.51-1.77, primary 2.29-2.69,
+  shadow 2.29-3.01, comp 0.46-0.59). Host tests 56/56; no console errors,
+  `shaderLog` empty; screenshot shows the showcase translucent blue metal
+  sphere (left) and translucent coral emitter sphere (right) with grid
+  objects visible through them, plus 16/17 in the grid.
+- Stress material diversity is handled on a separate `stress-tests` branch
+  (`feature/stress-material-diversity`).
+
 ## M12: Stress material diversity (stress-tests branch)
 
 - `src/stress.zig` and `src/rc3dstress.zig` use the full 18-material palette

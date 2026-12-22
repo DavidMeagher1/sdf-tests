@@ -74,18 +74,50 @@ full resolution, `?rc=0` toggle, fly controls.
 | 13 | brushed steel (metallic) | .72,.75,.80,1 | 1, .28, .50, 1.5 | — |
 | 14 | gold (metallic) | 1,.72,.28,1 | 1, .18, .50, 1.5 | — |
 | 15 | glossy ceramic | .88,.88,.92,1 | 0, .12, .80, 1.5 | — |
+| 16 | translucent blue metal | .40,.62,.95,.45 | 1, .16, .50, 1.5 | — |
+| 17 | translucent warm emitter | 1,.35,.25,.45 | 0, .60, .50, 1.5 | 1,.35,.25 × 1.4 |
 
-`grid_mats = { 0, 1, 5, 6, 7, 15 }`. Metallic materials 13/14 are defined and
-encoded but intentionally **not placed in the gallery** because
-without reflections they would render diffuse-black except for highlights; the
-reflections branch (`docs/reflections.md`) places them (`grid_mats = { 0, 1,
-5, 6, 7, 15, 13, 14 }`). Glossy ceramic 15 is placed and shows direct
-highlights now.
+`grid_mats = { 0, 1, 5, 6, 7, 15, 13, 14, 16, 17 }` on the reflections branch
+and after the transparency branch. Metallic 13/14 are placed now that
+reflections exist; 16/17 exercise `alpha + metallic` and `alpha + emission`.
+
+Showcase pair near the camera (so the combinations are obvious and not hidden
+in the grid): translucent blue metal sphere at `(-3.6, 2.7, 7.1)`, radius
+0.62, and translucent warm emitter sphere at `(3.6, 2.7, 7.1)`, radius 0.62
+(both static, in front of grid rows so objects show through them).
 
 Emissive orbs: the 10 dim-gallery orbs from `rc3dstress.zig` are restored
 (3 moving hero orbs warm/cyan/green + 7 drifting extras) with material ids
 10/11/12. Direct lights remain at the dim preset positions/ranges with
 `light_scale` default **0.15** (`?lights=` override; 2.5× the old 0.06).
+
+## Transparency + metallic / emission
+
+Alpha (`albedo.a`) is opacity: a hit contributes `weight = trans * alpha` and
+the remaining throughput is `trans * (1 - alpha)`. Primary visibility and
+direct shading never branch on metallic/emission, so `alpha < 1` combines with
+both.
+
+Consistency fix in the transparency branch (`feature/material-transparency`):
+
+- direct shading already scales diffuse, direct specular and emission by the
+  hit weight (`weight * shadeDeferred`);
+- composite scales reflections and RC indirect diffuse by the same `weight`;
+- `rc.wgsl` and `refl.wgsl` bounce/reflection source radiance now scale by
+  opacity: `opacity * (emission + diffuse * shadowedDirect)`. Without this, a
+  transparent emitter/metal would feed full-strength light into RC/reflections
+  while direct shading only shows `alpha` of it.
+- RC/reflection transport still treats the first brick hit as a single opaque
+  bounce (no continuation through the shell); alpha scaling makes the energy
+  consistent with the single-hit model, it does not add shell-aware transport.
+- shadow tint (`tintFor`) already handled alpha for all materials.
+
+Measured with the showcase pair and 16/17 in the grid (720x480, scale 1, one
+visible tab, `?lights=0.15`, reflections + RC on): after load 88.5-99.5 fps,
+total GPU 9.04-10.94 ms (reflect 1.57-1.77 ms, RC 1.51-1.77 ms, primary
+2.29-2.69 ms, shadow 2.29-3.01 ms, comp 0.46-0.59 ms); warmup samples ramp
+up in the first seconds. No console errors, `shaderLog` empty. (Measure with
+one tab only; a second open tab roughly halves fps.)
 
 ## Measured (720x480, scale 1, one visible tab, default `?lights=0.15`)
 
@@ -108,15 +140,17 @@ The reflections branch can rely on:
 - material id per G-buffer hit and per brick sample (unchanged);
 - `params.x metallic`, `params.y roughness`, `params.z specular`,
   `params.w ior` (reserved, not yet used in shading);
-- `albedo.rgb` base color and `emission.rgb * emission.a` emissive radiance;
+- `albedo.rgb` base color, `albedo.a` opacity and
+  `emission.rgb * emission.a` emissive radiance;
 - direct specular already implemented, so reflections only need to add the
   reflected/environment radiance (and optionally use roughness for ray blur /
   mip level, metallic for reflection strength, ior/specular for F0, emission
   as a reflection source).
 
 Open for later branches: environment/screen-space/ray-traced reflections,
-indirect specular on RC/reflections, placing metallic materials 13/14 once
-reflections exist, emission-aware reflections, and material authoring/UI.
+indirect specular on RC/reflections, emission-aware reflections, material
+authoring/UI, shell-aware transparency through RC/reflection bounce rays, and
+using `alpha`-aware source radiance in reflection validation.
 
 ## Stress material diversity (`feature/stress-material-diversity`)
 
