@@ -66,10 +66,10 @@ in radians, point radius; shown in the stats line):
 
 | flags | name | penumbra / tint / softness |
 |---|---|---|
-| 0 | `baseline` | pre-integration app `coneShadow` + `tintFor`: global `SHADOW_SOFTNESS=4`, closest occluder material |
+| 0 | `baseline` | pre-integration app cone trace: global `SHADOW_SOFTNESS=4`, per-occluder tint accumulation |
 | 1 | `iq` | IQ improved soft shadows: `y = h^2/(2 ph)`, `d = sqrt(h^2-y^2)`, `res = k d / max(t-y, eps)` (https://iquilezles.org/articles/rmshadows/) |
 | 2 | `beer` | incremental Beer-Lambert multi-occluder tint: `T *= T_mat^delta` for each visibility reduction |
-| 4 | `source` | per-light source size sets `k`: directional `1/tan(angle)`, point `distance / radius` |
+| 4 | `source` | per-light source size sets `k`: directional `1/tan(angle)`, point `distance / radius`; same per-occluder tint accumulation as baseline |
 | 3,5,6,7 | combinations | bits are independent; names use `+` (URL `?variant=source+beer`; `%2B` works too) |
 
 All variants keep the existing shadow step counts (24 first layer / 12 later
@@ -272,29 +272,75 @@ The contact-edge residual is accepted/documented (see Validation results);
    contact-aware reference/live bias (not by cutting steps, lights, hits or
    resolution) and revisit the diagnostic findings above.
 
-## PRIORITY: shadow gaps still present (not fixed)
+## Shadow gaps / hatching fixed (pending visual acceptance)
 
-User report after `d6d23cc`: "there are still large gaps in shadows were their
-shouldnt be... make a note that is the priority." Shadow gaps are **top
-priority #1**, ahead of RC work. The quarter-res shadow pass + center-first hit
-selection did not eliminate large gaps where shadows should be continuous.
-Investigate quarter-res block/layer coverage, bilateral reject/fallback
-boundaries (fallback only covers pixels where all taps reject; partial rejects
-renormalize and can create holes/gaps), cone-shadow contact/self-shadow bias,
-and translucent layer shadow buffer handling. Do not mark shadow quality done
-until gaps are gone; validate on gallery (e.g. `?refl=0&lights=0.5`),
-mirrors room, stress hall, and shadowlab; keep steps/lights/sources intact.
+User report after `d6d23cc`: "there are still large gaps in shadows where
+they shouldnt be" and "the gaps seem to involve transparent objects", "test
+the mirrors since that is where i saw the most gaps".
 
-## Known issue: quarter-resolution shadow pass (accepted, needs more research)
+Root cause found on `fix/shadow-gaps-mirror` (`/web/?scene=mirrors`, back-of-room
+camera and mirror close-up): the dotted/zigzag dark lines on the floor (and
+their reflection) were cone-shadow shadows of the thin opaque steel
+mullions/sills that overlap the transparent window panes. `coneShadow`
+returned a single occluder tint from the material of the minimum-ratio sample
+(`tintFor(occ, best_mat)`); where a glass pane and a steel bar were both close
+along the shadow ray, tiny sample differences flipped `best_mat` between glass
+(pale tint) and opaque steel (black), breaking the shadow into dots/hatches.
+The same logic existed in `refl.wgsl` and `rc.wgsl` `bounceConeTint`.
+
+Fix (quality branch `fix/shadow-gaps` off `stress-tests`, and mirrored on
+`fix/shadow-gaps-mirror` off `feature/window-mirror-test`; not merged):
+
+- `shader.wgsl` `coneShadow`, `refl.wgsl`/`rc.wgsl` `bounceConeTint` now
+  accumulate transmittance across occluders along the ray instead of keeping
+  only one material. Each visibility drop (`vis - new_ratio`) applies
+  `mix(1, surfaceTint(mat), occ)` for that surface; consecutive drops with the
+  same material are linearized via `cur_occ` so a single occluder gives the
+  same result as the old `tintFor(occ, mat)`. Distinct occluders multiply
+  their transmittances (e.g. steel frame over glass pane becomes dark where
+  the opaque frame blocks and tinted around it) with no material flicker.
+- Shadow steps (24/12), lights, source sizes, hits, resolution, and the
+  quarter-res shadow buffer layout are unchanged.
+- `shadowlab.zig` / `lab.wgsl` were aligned with the quarter-res shadow pass
+  (`c4a2790`; the lab still declared half-res `shadow_dim` while
+  `halfPrepMain` sampled 4x4 blocks, which broke the lab with large missing
+  shadow texels). Lab baseline/`source` `coneShadowTint` use the same new
+  tint accumulation.
+
+Verification (`fix/shadow-gaps`, 720x480, scale 1, one visible tab, 3 samples;
+`fix/shadow-gaps-mirror` checked visually on `/web/?scene=mirrors` back view
+and mirror close-up; no console errors, `shaderLog` empty):
+
+| view | fps | total GPU | shadow | refl | rc |
+|---|---:|---:|---:|---:|---:|
+| Gallery `/web/` | 102.2-107.1 | 8.52-8.91 ms | 0.79-0.85 | 1.51-1.70 | 2.10-2.42 |
+| Stress n=3 default mirror | 92.7-99.6 | 9.70-10.55 ms | 0.85-0.98 | 1.84-1.97 | 3.93-4.19 |
+| Stress n=3 back of room | 89.4-91.5 | 10.22-10.88 ms | 1.31-1.44 | 1.31-1.38 | 3.60-3.93 |
+
+Mirrors room (back-of-room view): before the fix the floor showed broken
+dotted/diagonal black shadows and reflected floor shadows were mottled; after
+the fix direct floor shadows and the mirror close-up reflection show
+continuous soft glass/pane shadows plus the frame shadows, with no hatching
+or gaps.
+
+Reference check (`shadowlab` contact/stack, 128 spp, `source` variant + new
+accumulation): contact mean abs 0.423 / RMSE 2.941 / max 167.8 / linear
+0.00166 (previous single-occluder `source`: 0.350 / 2.542 / 166.6 / 0.00137);
+stack 0.572 / 4.572 / 104.2 / 0.00226 (previous: 0.496 / 4.097 / 104.2 /
+0.00196). Max error is unchanged; mean/RMSE rise slightly from multiplying
+distinct occluder tints, traded for removing the material-switch hatching.
+Still valid to treat the quarter-res shadow pass as having softer/coarser
+contact edges (known quality debt below).
+
+## Known issue: quarter-resolution shadow pass (accepted; softness debt remains)
 
 The shadow pass was lowered from half resolution to quarter resolution
 (4x4 full-res pixel blocks per shadow texel, same 24/12 cone steps/lights/
 source sizes; `camera.shadow_dim = (res+3)/4`) and accepted for performance
 (gallery 90-102 fps, stress default 83-98, back 79-89; shadow bucket
-2.4-3.4 ms → 1.3-2.3 ms). **Shadows still look wonky in some views**
-(especially contact/edge regions and mirror/stress views); this is a known
-quality debt, not final. More research/fixes needed before calling shadow
-quality done:
+2.4-3.4 ms → 1.3-2.3 ms). The hatching/gap failure (single-material tint
+flicker with overlapping glass/steel) is fixed above; remaining softer
+contact/edge residual at the 4x4 footprint is still quality debt:
 
 - contact-edge residual / depth-normal bilateral resolve at 4x4 texel
   footprint (tolerance scaling, wider taps, nearest-depth/layer selection);

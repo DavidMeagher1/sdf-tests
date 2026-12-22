@@ -175,15 +175,14 @@ fn sampleBrickField(slot: u32, l0: vec3u, l1: vec3u, f: vec3f) -> f32 {
     return mix(mix(d00, d10, f.y), mix(d01, d11, f.y), f.z);
 }
 
-fn tintFor(occ: f32, mat: u32) -> vec3f {
+fn surfaceTint(mat: u32) -> vec3f {
     let matCount = arrayLength(&materials);
     let m = materials[min(mat, matCount - 1u)];
     let a = m.albedo.a;
-    var tint = vec3f(0.0);
     if (a < 0.99) {
-        tint = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+        return (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
     }
-    return mix(vec3f(1.0), tint, occ);
+    return vec3f(0.0);
 }
 
 fn coneSharpness(lightKind: u32, dist: f32, sourceSize: f32) -> f32 {
@@ -199,7 +198,7 @@ fn coneSharpness(lightKind: u32, dist: f32, sourceSize: f32) -> f32 {
 
 // Same sparse-brick cone shadow test as the direct pass (half-res / fallback):
 // bounce-hit light visibility uses the same per-light source sharpness and
-// closest-occluder tint, so shadowed regions do not receive unshadowed bounce.
+// accumulated occluder tint, so shadowed regions do not receive unshadowed bounce.
 fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
     let dim = camera.vol_dim.xyz;
     let bd = camera.brick_dim.xyz;
@@ -226,7 +225,10 @@ fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
 
     var t = t_start;
     var vis = 1.0;
-    var best_mat = 0u;
+    var acc = vec3f(1.0);
+    var cur_mat = 0xffffffffu;
+    var cur_base = vec3f(1.0);
+    var cur_occ = 0.0;
     for (var i = 0u; i < BOUNCE_SHADOW_STEPS; i++) {
         if (t > t_end) { break; }
         var got = false;
@@ -264,10 +266,19 @@ fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
             break;
         }
         if (!got) { break; }
-        let ratio = sharpness * d / max(t, 1e-4);
+        let ratio = clamp(sharpness * d / max(t, 1e-4), 0.0, 1.0);
         if (ratio < vis) {
+            let delta = vis - ratio;
+            let mat = sampleBrickMat(slot, fp, cell3);
+            if (mat == cur_mat) {
+                cur_occ += delta;
+            } else {
+                cur_mat = mat;
+                cur_base = acc;
+                cur_occ = delta;
+            }
+            acc = cur_base * mix(vec3f(1.0), surfaceTint(mat), clamp(cur_occ, 0.0, 1.0));
             vis = ratio;
-            best_mat = sampleBrickMat(slot, fp, cell3);
         }
         if (vis <= 0.0) { break; }
         let basef = vec3f(cell3 << vec3u(3u));
@@ -278,9 +289,7 @@ fn bounceConeTint(ro: vec3f, l: vec3f, max_t: f32, sharpness: f32) -> vec3f {
         let step = max(d, 0.02 + 0.05 * t);
         t += min(step, max(texit, 0.002) + 0.002);
     }
-    let occ = clamp(1.0 - clamp(vis, 0.0, 1.0), 0.0, 1.0);
-    if (occ <= 0.001) { return vec3f(1.0); }
-    return tintFor(occ, best_mat);
+    return acc;
 }
 
 // Bounce source radiance: emissive radiance + shadowed direct diffuse light

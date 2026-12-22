@@ -328,15 +328,14 @@ fn sampleBrickMat(slot: u32, fp: vec3f, cell3: vec3u) -> u32 {
 
 // --- Shadow variants ---
 
-fn tintFor(occ: f32, mat: u32) -> vec3f {
+fn surfaceTint(mat: u32) -> vec3f {
     let matCount = arrayLength(&materials);
     let m = materials[min(mat, matCount - 1u)];
     let a = m.albedo.a;
-    var tint = vec3f(0.0);
     if (a < 0.99) {
-        tint = (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
+        return (1.0 - a) * mix(vec3f(1.0), m.albedo.rgb, a);
     }
-    return mix(vec3f(1.0), tint, occ);
+    return vec3f(0.0);
 }
 
 // Beer-Lambert absorption for an incremental visibility reduction: each
@@ -399,8 +398,11 @@ fn coneShadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, k: f32) -> vec3f 
     let useBeer = (LAB_FLAGS & 2u) != 0u;
     var t = t_start;
     var vis = 1.0;
-    var best_mat = 0u;
     var tacc = vec3f(1.0);
+    var acc = vec3f(1.0);
+    var cur_mat = 0xffffffffu;
+    var cur_base = vec3f(1.0);
+    var cur_occ = 0.0;
     var ph = 1e20;
 
     for (var i = 0u; i < steps; i++) {
@@ -453,13 +455,23 @@ fn coneShadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, k: f32) -> vec3f 
         } else {
             ratio = k * dc / max(t, 1e-4);
         }
-        if (ratio < vis) {
+        let ratioC = clamp(ratio, 0.0, 1.0);
+        if (ratioC < vis) {
             let mat = sampleBrickMat(slot, fp, cell3);
+            let delta = vis - ratioC;
             if (useBeer) {
-                tacc *= beerAbsorb(vis - ratio, mat);
+                tacc *= beerAbsorb(delta, mat);
+            } else {
+                if (mat == cur_mat) {
+                    cur_occ += delta;
+                } else {
+                    cur_mat = mat;
+                    cur_base = acc;
+                    cur_occ = delta;
+                }
+                acc = cur_base * mix(vec3f(1.0), surfaceTint(mat), clamp(cur_occ, 0.0, 1.0));
             }
-            vis = ratio;
-            best_mat = mat;
+            vis = ratioC;
         }
         if (vis <= 0.0) { break; }
         ph = dc;
@@ -481,9 +493,7 @@ fn coneShadowTint(ro: vec3f, l: vec3f, max_t: f32, steps: u32, k: f32) -> vec3f 
     if (useBeer) {
         return tacc;
     }
-    let occ = clamp(1.0 - clamp(vis, 0.0, 1.0), 0.0, 1.0);
-    if (occ <= 0.001) { return vec3f(1.0); }
-    return tintFor(occ, best_mat);
+    return acc;
 }
 
 // Half-res shadow work: one thread per (half pixel, hit layer), looping all
