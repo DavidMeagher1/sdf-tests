@@ -499,3 +499,60 @@ because `lightMain` and its bind group layout are unchanged.
 - Direction parametrization and probe filtering (octahedral map, better
   hemisphere quadrature, per-pixel normal correction) remain the main quality
   levers.
+
+## RC fill/resolve optimization (accepted 2026-12-22)
+
+RC fill (`fillMain`) was the dominant RC bucket (2.8-3.2 ms on the stress hall,
+1.6-1.8 ms gallery). Profiling by bypassing `sourceRadianceApp` showed the
+interval trace itself was only ~0.5-0.9 ms; ~80% of fill was bounce-hit direct
+shadowing (up to 6 lights x 24-step cone traces per hit).
+
+Changes (`stress-tests` at `68fc615`, ported to `feature/window-mirror-test`
+`721c24b` and `feature/mirror-improvements` `698a4a4`; the previously accepted
+RC probe-irradiance direct quadrature is also ported there):
+
+- `sourceRadianceApp`: exact early-out when diffuse color is zero
+  (`metallic = 1`) -> returns `opacity * emission` without tracing any light
+  shadows. This was the largest single win (fill 3.0 -> ~1.3 ms on stress
+  default, gallery 1.7 -> ~1.3 ms).
+- `traceIntervalBricks`: march with `sampleBrickField` (distance only) and
+  compute the brick gradient only at a hit, instead of every step.
+- `mergeMain`/`sampleProbeIrr`/`resolveMain`: precompute `fwd`/`tanHalf` once,
+  reuse inverse tolerance squared, factor the 4x4 Gaussian into separable
+  axis weights, and skip loading child normal/probe data for invalid probes.
+- `fillMain`: skip below-horizon interval rays (`dot(dir, probe_normal) <= 0`)
+  for all cascades. Diffuse probe irradiance only integrates the upper
+  hemisphere; below-horizon rays only leaked through normal-edge blending.
+  This was approved as an explicit small quality trade-off.
+- A cascade-0-only version of the below-horizon skip (`dad98ff`) was verified
+  bitwise identical at fixed time; the approved full hemisphere skip is
+  `68fc615`.
+
+Validation (720x480, scale 1, one visible tab, 3 samples, GPU timestamps):
+
+| view | fps | total GPU ms | fill ms | rc ms |
+|---|---:|---:|---:|---:|
+| Gallery `/web/` | 109-120 | 7.47-8.32 | 0.66-0.79 | 1.31-1.57 |
+| Stress n=3 default mirror | 111-120 | 7.27-7.67 | 0.92-1.05 | 2.03-2.10 |
+| Stress n=3 back of room | 101-106 | 9.18-9.76 | 1.25-1.31 | 2.10-2.36 |
+| Stress n=4 back of room | 95-98 | 9.83-9.96 | 1.18 | 2.03-2.10 |
+| Stress n=5 default mirror | 110-119 | 8.13-8.19 | 0.98-1.05 | 1.97-2.10 |
+| Stress n=5 back of room | 91-93 | 9.90-10.88 | 1.05-1.25 | 1.97-2.16 |
+
+Mirrors room (`feature/window-mirror-test`): close-up 119.9-120 fps / total
+6.75-7.27 ms / rc 2.16-2.36 ms (was 78-93 fps / 9.6-12.1 ms before RC work);
+back view 120 fps / 6.88-7.21 ms / rc 1.97-2.03 ms. No console errors,
+`shaderLog` empty.
+
+Quality check at fixed animation time vs pre-optimization baseline:
+- Full hemisphere skip: gallery mean abs 0.093/255 (max 24; 0.03% pixels
+  >8/255), stress back mean abs 0.048/255 (max 18; 0.02% >8/255).
+- Cascade-0-only skip: zero differing pixels on gallery and stress back.
+- `rc3dstress` dim n=10 lab indirect vs reference (old bilinear lab path, not
+  synced with app direct quadrature): mean 2.667 -> 2.862/255, RMSE 6.48 ->
+  6.92; max 220.7 -> 236.8. The app path uses direct quadrature where the
+  cascade-0 skip is exact.
+
+Also pending from the shadow branch: `feature/cone-shadow-perf` (brick-cell
+caching across cone-shadow steps) remains unmerged; the RC changes above do not
+depend on it.
