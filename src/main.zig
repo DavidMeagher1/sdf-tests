@@ -395,7 +395,7 @@ fn setupVolume() void {
         camera.vol_dim = .{ 0, 0, 0, 0 };
         return;
     };
-    const vol = encode.volumeFor(bounds, 0.5, 0.20, 224);
+    const vol = encode.volumeFor(bounds, 0.5, 0.10, 224);
     camera.vol_min = .{ vol.min[0], vol.min[1], vol.min[2], 0 };
     camera.vol_size = .{ vol.size[0], vol.size[1], vol.size[2], 0 };
     camera.vol_dim = .{ vol.dim[0], vol.dim[1], vol.dim[2], 0 };

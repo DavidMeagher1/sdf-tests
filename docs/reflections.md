@@ -17,14 +17,31 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    `metallic`, `roughness`, `specular`, `ior` (reserved), emission.
 2. `F0 = mix(vec3(0.16 * specular^2), baseColor, metallic)`; view vector V,
    normal N, reflection direction `R = reflect(-V, N)`.
-3. Trace one ray from `pos + N * 0.10` along `R`, range 24, through the same
-   sparse-brick radiance interval tracer as RC (Sannikov screen-space RC
-   tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field +
-   gradient normal, hit epsilon 0.06).
-   - Hit: source radiance = `emission + shadowedDirectDiffuse` using the same
-     sparse-brick cone shadow test (24 steps, per-light source sizes,
-     closest-occluder tint) as direct/RC shadows; `diffuse = base * (1 -
-     metallic)`.
+3. Trace the primary reflection ray from `pos + N * 0.10` along `R`, range
+   24, through the sparse-brick radiance interval tracer (Sannikov screen-space
+   RC tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field,
+   hit epsilon 0.035 with the volume baked at 0.10 m target voxel, see
+   `docs/mirrors.md` and `src/test.reflect.zig`).
+   - Hit: direct PBR shading of the hit surface using the same model as
+     `shadeDeferred` (`docs/materials.md`): Lambert diffuse on `base * (1 -
+     metallic)`, GGX direct specular with Schlick/Fresnel, cone-shadowed and
+     tinted direct lights (24 sparse-brick steps, per-light source sizes,
+     closest-occluder tint), emission, and the 0.12 diffuse ambient. Hit
+     radiance is not opacity-scaled.
+   - Alpha-aware thin-shell compositing (feature/mirror-improvements): up to
+     `MAX_HITS` (6) surfaces along the ray are composited front-to-back,
+     each weighted `trans * alpha` with `trans *= (1 - alpha)` (same thin-shell
+     model as primary visibility in `docs/materials.md`). After a translucent
+     hit the next trace passes through that material using the SDF depth plus
+     a small epsilon (`abs(d) + 0.02`) across its nearest surface so thick
+     solids are not re-hit and nearby geometry cannot be tunnelled; the
+     remaining transmittance ends in `skyRadiance(R)`.
+   - Second bounce (feature/mirror-improvements): for layer-0, opaque
+     (`alpha >= 0.99`) metallic hits (`metallic > 0.5`), one more ray is traced
+     from the hit along its specular reflection and weighted by the same
+     `envBRDFApprox`; secondary hits use direct shading only (no further
+     recursion). Dielectric glossy hits stay single-bounce (their weak second
+     bounce produced contact speckles on the ceramic cube and cost extra).
    - Miss: sky radiance in the reflection direction (same dark gradient family
      as the direct sky).
 4. Roughness approximation: blend the traced radiance toward the sky radiance
@@ -33,8 +50,13 @@ Per surface pixel (`hitCount > 0`, G-buffer layer 0):
    `envBRDFApprox(F0, roughness, NdotV)`.
 
 No multi-ray glossy lobe, no prefiltered environment map, no temporal
-accumulation, no secondary reflected/indirect radiance at the hit. This is a
-single-bounce mirror trace with a cheap rough-lobe fallback.
+accumulation, and no indirect/RC sampling at the hit. This is an alpha-aware
+thin-shell mirror trace (up to 6 translucent surfaces along the ray, at most
+two mirror bounces where the second is only for layer-0 opaque metallic hits
+and uses direct shading only) plus a cheap rough-lobe fallback. Reflection-hit
+cone shadows start at `p + n * 0.08`. `src/test.reflect.zig` prints CPU
+diagnostics (contact field values, hit/normal error, cone-shadow error, alpha
+compositing) during `zig build test`.
 
 ## Files
 
@@ -110,11 +132,14 @@ orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
 
 - Single mirror ray per pixel; rough reflections are approximated by a
   sky-radiance blend, not a multi-ray GGX lobe or prefiltered environment.
-- Reflected hit radiance includes direct + emission only: no RC indirect or
-  reflected reflections at the hit (single bounce); RC itself does not include
-  specular indirect.
-- Layer-0 only; no alpha/thin-shell see-through for reflection rays (first
-  brick hit is treated as opaque diffuse/emissive surface).
+- Reflected hit radiance includes direct + emission + diffuse ambient only:
+  no RC indirect at the hit. Mirrors can add one secondary specular bounce for
+  reflective hits, but that secondary hit uses direct shading only (no third
+  bounce) and RC itself does not include specular indirect.
+- Layer-0 only as the reflection receiver; rays are alpha-aware (thin-shell
+  front-to-back compositing up to 6 hits) but skip same-material interiors
+  rather than resolving every nested shell, and transmitted light is not
+  refracted/tinted.
 - `ior` is stored/reserved but unused; no refraction or dielectric
   transmission yet.
 - Sky fallback is the simple dark gradient; no real environment/IBL or
