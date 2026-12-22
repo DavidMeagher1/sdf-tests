@@ -42,6 +42,8 @@ struct Instr {
 
 struct Material {
     albedo: vec4f,
+    params: vec4f,
+    emission: vec4f,
 };
 
 @group(0) @binding(2) var<storage, read> materials: array<Material>;

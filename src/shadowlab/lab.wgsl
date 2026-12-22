@@ -112,6 +112,8 @@ struct Instr {
 
 struct Material {
     albedo: vec4f,
+    params: vec4f,
+    emission: vec4f,
 };
 
 // --- Analytic scene evaluation (reference only; independent of brick field) ---
