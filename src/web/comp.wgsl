@@ -1,0 +1,59 @@
+// App composite: direct radiance from the offscreen lightMain target plus
+// radiance-cascades indirect diffuse on G-buffer layer 0.
+// Indirect is layer-0 only (probes read layer 0); deeper translucent layers
+// keep direct shading only. Linear output, clamped to 0-1, no tone mapping.
+
+const MAX_HITS: u32 = 6u;
+
+struct CompGlobals {
+    rcOn: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+};
+
+struct Material {
+    albedo: vec4f,
+};
+
+@group(0) @binding(0) var sceneTex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read> gbuf: array<vec4f>;
+@group(0) @binding(2) var<storage, read> hitCount: array<u32>;
+@group(0) @binding(3) var<storage, read> rcInd: array<vec4f>;
+@group(0) @binding(4) var<storage, read> materials: array<Material>;
+@group(0) @binding(5) var<uniform> G: CompGlobals;
+
+struct VertexOut {
+    @builtin(position) pos: vec4f,
+}
+
+@vertex
+fn vertexMain(@builtin(vertex_index) i: u32) -> VertexOut {
+    var corners = array<vec2f, 3>(
+        vec2f(-1.0, -1.0),
+        vec2f( 3.0, -1.0),
+        vec2f(-1.0,  3.0),
+    );
+    var out: VertexOut;
+    out.pos = vec4f(corners[i], 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn compMain(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+    let dims = textureDimensions(sceneTex);
+    let pix = min(vec2i(fragCoord.xy), vec2i(dims) - vec2i(1));
+    let pixel = u32(pix.y) * dims.x + u32(pix.x);
+    var col = textureLoad(sceneTex, pix, 0).rgb;
+    if (G.rcOn != 0u && hitCount[pixel] > 0u) {
+        let base = pixel * MAX_HITS * 2u;
+        let a = gbuf[base];
+        let b = gbuf[base + 1u];
+        let mat = bitcast<u32>(b.w);
+        let matCount = arrayLength(&materials);
+        let albedo = materials[min(mat, matCount - 1u)].albedo.rgb;
+        let weight = a.w;
+        col += weight * albedo * rcInd[pixel].rgb;
+    }
+    return vec4f(clamp(max(col, vec3f(0.0)), vec3f(0.0), vec3f(1.0)), 1.0);
+}

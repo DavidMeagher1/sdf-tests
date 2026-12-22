@@ -191,3 +191,30 @@ Measured at full 720x480, scale 1, one visible tab, animated stress:
   tests 50/50 pass. Lab grid A/B remains within GPU noise (~11-12 ms closeup).
 - Open: a few edge/silhouette pixels still have high reference error
   (max ~104-167/255), shared by all lab variants; not fixed yet.
+
+## M7: App radiance cascades indirect integration (done, feature branch)
+
+- `feature/rc-integration` off `main` (`f035a81`): `src/web/rc.wgsl` ports the
+  3D screen-space probe RC passes to app bindings and app lights; `probePrep ->
+  fill -> merge -> probeIrr -> resolve` writes full-res layer-0 indirect
+  irradiance. `src/web/comp.wgsl` composites it onto the direct offscreen
+  `rgba16float` target: `weight * albedo * rcInd` for layer 0 only; linear
+  clamp, no tone mapping. `lightMain` and its bind-group layout (0..8) are
+  unchanged, so stress/lab pages are unaffected; the composite path avoids a
+  9th storage binding (WebGPU default limit is 8 per stage).
+- `src/main.zig` adds RC config/layout (`src/rc3d.zig`), `_set_rc`, meta and
+  totals exports; `src/test.rc3d.zig` is in the host suite. `src/web/index.js`
+  adds RC buffers/pipelines, `?rc=0` A/B, RC URL overrides
+  (`w0,h0,az0,pol0,levels,t0`), timestamp queries and `window.__fudum.info()`.
+- Bounce-hit source radiance is shadowed with the same sparse-brick cone test
+  and per-light source sizes as the direct pass (24 steps), so shadowed
+  regions do not receive unshadowed bounce light. Simplifications: layer-0
+  probes/indirect only, first brick hit treated as opaque diffuse bounce
+  (albedo-only; alpha layering stays direct), single bounce, no temporal, no
+  emitters.
+- Measured app 720x480 scale 1, one visible tab: 120 fps cap with RC on and
+  off; GPU total 6.62-7.08 ms with RC (rc 1.57-1.84 ms, fill 0.72-0.92 ms,
+  composite 0.52-0.59 ms) vs 4.52-6.09 ms off (composite ~0.07 ms). Host tests
+  55/55 pass; no console errors at default, `?rc=0`, custom RC params and
+  `?scale=0.5`. Shadowed bounce source not yet validated against an
+  independent brute-force reference; edge residual remains open.

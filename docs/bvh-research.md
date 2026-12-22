@@ -1042,3 +1042,32 @@ App: 119.8 fps average, no console errors. Stress n=32: overview
 113.7-119.9 fps, closeup 66.4-77.7 fps, no console errors. `iq`/`beer` remain
 lab-only; edge residual diagnosis and branch sync are next.
 
+## 16. Applied: app radiance cascades indirect (`feature/rc-integration`)
+
+Radiance Cascades are now an indirect/ambient addition in the app renderer on
+`feature/rc-integration` (off `main`; docs `docs/radiance-cascades-3d.md`,
+section "App integration"). References: Sannikov screen-space probes with
+world-space intervals; Holographic/Split Radiance Cascades interval merging;
+UE distance-field cone shadows + shadow lab source sizes for shadowed
+bounce-hit light.
+
+- `src/web/rc.wgsl` runs `probePrep -> fill -> merge -> probeIrr -> resolve`
+  against app G-buffer layer 0 and the sparse brick atlas. Bounce-hit direct
+  light is shadowed with the same sparse-brick cone test as the direct pass
+  (`bounceConeTint`, 24 steps, per-light source sharpness), avoiding unshadowed
+  indirect leaks.
+- `src/web/comp.wgsl` renders direct `lightMain` to an offscreen
+  `rgba16float` target and composites `weight * albedo * rcInd` for layer 0
+  (linear clamp, no tone mapping). `lightMain` and its bind layout 0..8 are
+  unchanged, so stress/lab pages are unaffected and the 8-storage-buffer
+  default limit is respected.
+- Simplifications: layer-0 only, first brick hit treated as an opaque diffuse
+  bounce (albedo-only; alpha layering stays direct), single bounce, no
+  temporal accumulation, no emitters yet.
+- Measured app (720x480, scale 1, one visible tab, GPU timestamps): 120 fps
+  cap with RC on and off; total GPU 6.62-7.08 ms with RC (rc 1.57-1.84 ms,
+  fill 0.72-0.92 ms, composite 0.52-0.59 ms) vs 4.52-6.09 ms off. Host tests
+  55/55; no console errors at default, `?rc=0`, custom RC params and
+  `?scale=0.5`. Shadowed bounce source is not yet validated against an
+  independent brute-force reference; lab edge residual remains open.
+
