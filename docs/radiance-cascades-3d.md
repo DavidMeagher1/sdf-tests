@@ -1,7 +1,11 @@
 # Radiance Cascades 3D: screenspace probes with world-space intervals
 
 Date: 2026-12-22
-Branch: `feature/radiance-cascades`
+Branch: `stress-tests` (`feature/radiance-cascades` merged)
+
+Note: on `main` this document is a research record only. The RC labs and the
+RC3D stress page are built on `stress-tests`, not on `main`; the app renderer
+does not use radiance cascades yet.
 
 Standalone 3D lab that extends the 2D Flatland prototype to a real 3D scene:
 screen-space surface probes storing world-space radiance intervals as

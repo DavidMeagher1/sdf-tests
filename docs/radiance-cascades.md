@@ -1,7 +1,10 @@
 # Radiance Cascades: 2D lab notes
 
 Date: 2026-12-22
-Branch: `feature/radiance-cascades`
+Branch: `stress-tests` (`feature/radiance-cascades` merged)
+
+Note: on `main` this document is a research record only. The 2D RC lab page is
+built on `stress-tests`, not on `main`.
 
 This is the first prototype on the Radiance Cascades track. It is a standalone
 2D (Flatland) lab page, separate from the app renderer and the stress page, used

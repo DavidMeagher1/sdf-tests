@@ -1,16 +1,17 @@
 # Shadow lab
 
 Status: lab verified; the winning `source` variant (per-light source sizes) is
-now integrated into the app and stress shadow path (`src/web/shader.wgsl`,
-light encoding in `sdf.zig`/`encode.zig`). The lab remains the separate
-comparison page for quality and performance experiments.
+now integrated into the app shadow path (`src/web/shader.wgsl`, light encoding
+in `sdf.zig`/`encode.zig`). The lab page and its source live on the
+`stress-tests` branch; `main` carries the integrated result and this research
+record, not the lab page.
 
 Goal: measure shadow quality honestly against a brute-force reference before
 changing the production shadow path. The lab reuses the app's sparse brick
 atlas, primary G-buffer and half-res shadow layout, but swaps in test shadow
 variants plus an independent analytic reference.
 
-## Run
+## Run (on `stress-tests`)
 
 ```
 zig build
@@ -18,8 +19,9 @@ python -m http.server 8165 --bind 127.0.0.1 --directory zig-out
 # open http://127.0.0.1:8165/shadowlab/
 ```
 
-Source: `src/shadowlab.zig`, `src/shadowlab/{lab.wgsl,comp.wgsl,index.js,index.html}`.
-Build target in `build.zig` installs to `zig-out/shadowlab`.
+Source on `stress-tests`: `src/shadowlab.zig`,
+`src/shadowlab/{lab.wgsl,comp.wgsl,index.js,index.html}`. Build target in
+`build.zig` installs to `zig-out/shadowlab`.
 
 Keys:
 
