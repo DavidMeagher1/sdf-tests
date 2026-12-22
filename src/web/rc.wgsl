@@ -633,23 +633,28 @@ fn probeIrrMain(@builtin(global_invocation_id) gid: vec3u) {
         rc_buf[ioff] = vec4f(0.0, 0.0, 0.0, 0.0);
         return;
     }
-    let sub_az = 16u;
-    let sub_pol = 8u;
+    // Direct quadrature over the cascade-0 texel grid (m.dirs = az * pol):
+    // one load per texel weighted by its solid angle and the probe normal.
+    // Same integral as bilinear-resampling it on a 16x8 sub-grid, without the
+    // 4-tap interpolation per subsample.
+    let azf = f32(m.az);
+    let polf = f32(m.pol);
+    let base = m.offset + p * m.dirs;
     var sum = vec3f(0.0);
-    for (var j = 0u; j < sub_pol; j = j + 1u) {
-        let th_lo = f32(j) / f32(sub_pol) * PI;
-        let th_hi = f32(j + 1u) / f32(sub_pol) * PI;
-        let d_omega = (TAU / f32(sub_az)) * (cos(th_lo) - cos(th_hi));
-        let th_c = (f32(j) + 0.5) / f32(sub_pol) * PI;
+    for (var d = 0u; d < m.dirs; d = d + 1u) {
+        let ia = d % m.az;
+        let ip = d / m.az;
+        let th_lo = f32(ip) / polf * PI;
+        let th_hi = f32(ip + 1u) / polf * PI;
+        let d_omega = (TAU / azf) * (cos(th_lo) - cos(th_hi));
+        let th_c = (f32(ip) + 0.5) / polf * PI;
+        let az_c = (f32(ia) + 0.5) / azf * TAU;
         let st = sin(th_c);
-        for (var i = 0u; i < sub_az; i = i + 1u) {
-            let az_c = (f32(i) + 0.5) / f32(sub_az) * TAU;
-            let dir = vec3f(st * cos(az_c), cos(th_c), st * sin(az_c));
-            let cosn = dot(dir, pn.xyz);
-            if (cosn > 0.0) {
-                let L = angularSample0(p, m, az_c, th_c).rgb;
-                sum = sum + L * cosn * d_omega;
-            }
+        let dir = vec3f(st * cos(az_c), cos(th_c), st * sin(az_c));
+        let cosn = dot(dir, pn.xyz);
+        if (cosn > 0.0) {
+            let L = rc_buf[base + d].rgb;
+            sum = sum + L * cosn * d_omega;
         }
     }
     rc_buf[ioff] = vec4f(sum / PI, 1.0);
