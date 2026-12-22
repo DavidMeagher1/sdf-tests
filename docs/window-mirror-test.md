@@ -115,18 +115,31 @@ its reflection pass now costs 3.2-3.7 ms (69.5-84.1 fps, total 11.2-12.4 ms)
 with the 0.10 m voxel, alpha-aware hits, bounce loop, gate and quarter-res
 resolve (half-res baseline was 4.85-5.77 ms, 66.6-76.0 fps).
 
-## Shadow hatching fix (pending acceptance)
+## Shadow hatching fix + RC optimization (accepted)
 
-On `fix/shadow-gaps-mirror` (this branch + `25a6c27` + `17daff1`, not merged),
-the broken dotted/zigzag shadows on the floor and in mirror reflections were
+The broken dotted/zigzag shadows on the floor and in mirror reflections were
 traced to `coneShadow` keeping only the tint of the minimum-ratio sample's
 material: thin steel mullions/sills overlap the transparent window panes, so
 rays near both flipped between glass tint and opaque steel black. `coneShadow`,
 `refl.wgsl` and `rc.wgsl` now accumulate per-occluder tint along the ray (same
 steps/lights/sources/resolution); the back-of-room view and mirror close-up
-show continuous soft pane/frame shadows without hatching. Stress-tests mirror
-branch perf: gallery 102-107 fps, stress default 92.7-99.6, back 89.4-91.5
-(720x480 scale 1, 3 samples; see `docs/shadow-lab.md` on `fix/shadow-gaps`).
+show continuous soft pane/frame shadows without hatching.
+
+RC optimization (`68fc615` equivalents ported here): metallic=1 bounce hits
+skip light shadowing (diffuse exactly zero), interval marching computes the
+gradient only on hit, resolve/merge reuse tolerances and separable Gaussian
+weights, and below-horizon RC fill rays are skipped (approved small quality
+trade-off; fixed-time screenshot diff mean abs 0.048-0.093/255, 0.02-0.03% of
+pixels >8/255).
+
+Latest mirrors room results (720x480 scale 1, one visible tab, 3 samples):
+- mirror close-up: 119.9-120 fps, total 6.75-7.27 ms, refl 1.11-1.18 ms,
+  rc 2.16-2.36 ms (fill 1.05-1.18 ms).
+- back-of-room view: 120 fps, total 6.88-7.21 ms, rc 1.97-2.03 ms (fill
+  0.92-1.05 ms).
+No console errors; `shaderLog` empty. Stress hall results live in
+`docs/reflection-stress.md` / `docs/radiance-cascades-3d.md` on
+`stress-tests`.
 
 ## Limitations
 
