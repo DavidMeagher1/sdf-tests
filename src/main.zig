@@ -60,6 +60,7 @@ var scene: sdf.Scene = undefined;
 var program: []encode.Instr = &.{};
 var objs: std.ArrayList(Obj) = .empty;
 var orb_idx = [10]sdf.Index{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+var cam_body_idx: ?sdf.Index = null;
 var extra_orb_base = [7][3]f32{
     .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 },
 };
@@ -238,6 +239,8 @@ fn buildScene() !void {
     scene.tree_3d = try sdf.Tree(3).init(allocator);
     scene.tree_2d = try sdf.Tree(2).init(allocator);
     objs = .empty;
+    orb_total = 10;
+    cam_body_idx = null;
 
     const n = GRID_N;
     const nf: f32 = @floatFromInt(n);
@@ -348,6 +351,32 @@ fn buildScene() !void {
         orb_idx[oi] = @intCast(scene.tree_3d.items.items.len - 1);
     }
 
+    // Studio backdrop behind the camera: gives the gallery mirror a lit
+    // surface to reflect and feeds soft bounce light into the room.
+    try scene.tree_3d.append(allocator, .{
+        .material = 21,
+        .centroid = .{ 0.0, 3.5, 12.1 },
+        .shape = .{ .orthotope = .{ .half = .{ 10.5, 4.0, 0.1 } } },
+    });
+
+    // Mirror wall behind the floating object cloud so the main gallery has a
+    // reflective focal surface; the camera body orb reflects in it.
+    try scene.tree_3d.append(allocator, .{
+        .material = 19,
+        .centroid = .{ 0.0, 2.2, -10.7 },
+        .shape = .{ .orthotope = .{ .half = .{ 5.1, 2.7, 0.07 }, .round = 0.02 } },
+    });
+
+    // Camera body orb: an emissive sphere that follows the camera just behind
+    // it (position updated every frame in _update), visible in mirrors and
+    // feeding a little bounce light into the gallery.
+    try scene.tree_3d.append(allocator, .{
+        .material = 10,
+        .centroid = .{ 0.0, 2.393, 11.078 },
+        .shape = .{ .ellipsoid = .{ .radii = @splat(0.36) } },
+    });
+    cam_body_idx = @intCast(scene.tree_3d.items.items.len - 1);
+
     try scene.tree_3d.append(allocator, .{
         .material = 3,
         .shape = .{ .light_directional = .{ .direction = .{ 0.3, 1.0, 0.4 }, .intensity = 1.0 * light_scale, .angle = 0.07 } },
@@ -381,6 +410,7 @@ fn buildMirrorRoom() !void {
     scene_extent = 0.0;
     grid_scale = 1.0;
     orb_total = 3;
+    cam_body_idx = null;
     camera.fov = 1.2;
 
     // Bright studio backdrop wall behind the camera (emissive material 21):
@@ -440,6 +470,15 @@ fn buildMirrorRoom() !void {
         });
         orb_idx[oi] = @intCast(scene.tree_3d.items.items.len - 1);
     }
+
+    // Camera body orb: emissive sphere just behind the default close mirror
+    // camera; follows the camera in _update and reflects in the mirrors.
+    try scene.tree_3d.append(allocator, .{
+        .material = 10,
+        .centroid = .{ 0.0, 2.714, -3.141 },
+        .shape = .{ .ellipsoid = .{ .radii = @splat(0.36) } },
+    });
+    cam_body_idx = @intCast(scene.tree_3d.items.items.len - 1);
 
     try scene.tree_3d.append(allocator, .{
         .material = 3,
@@ -613,6 +652,27 @@ export fn _update(time: f32) void {
         1.5 * g + 0.4 * g * @sin(t * 1.7),
         1.8 * g * @sin(t * 1.2 + 4.0),
     };
+
+    if (cam_body_idx) |bi| {
+        const px = camera.pos[0];
+        const py = camera.pos[1];
+        const pz = camera.pos[2];
+        var fx = camera.tar[0] - px;
+        var fy = camera.tar[1] - py;
+        var fz = camera.tar[2] - pz;
+        const fl = @sqrt(fx * fx + fy * fy + fz * fz);
+        if (fl > 1e-4) {
+            fx /= fl;
+            fy /= fl;
+            fz /= fl;
+        } else {
+            fx = 0.0;
+            fy = 0.0;
+            fz = -1.0;
+        }
+        const d: f32 = 0.38;
+        scene.tree_3d.items.items[bi].data.centroid = .{ px - fx * d, py - fy * d, pz - fz * d };
+    }
 
     encodeScene() catch {};
 }
