@@ -11,6 +11,7 @@ extern "env" fn __js_print(ptr: [*]const u8, len: usize) void;
 pub const raymarch_shader = @embedFile("web/shader.wgsl");
 pub const rc_shader = @embedFile("web/rc.wgsl");
 pub const comp_shader = @embedFile("web/comp.wgsl");
+pub const refl_shader = @embedFile("web/refl.wgsl");
 pub var print_buffer: [1024 * 1024]u8 = undefined;
 
 const allocator = std.heap.wasm_allocator;
@@ -119,9 +120,9 @@ const materials = [_]encode.Material{
     .{ .albedo = .{ 0.88, 0.88, 0.92, 1.0 }, .params = .{ 0.0, 0.12, 0.80, 1.5 } }, // 15 glossy ceramic
 };
 
-// Metallic 13/14 stay defined for the reflections branch but are not placed
-// in the gallery yet: without reflections they would render diffuse-black.
-const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15 };
+// Reflections branch: metallic examples 13/14 now placed in the gallery
+// (without reflections they would render diffuse-black).
+const grid_mats = [_]u32{ 0, 1, 5, 6, 7, 15, 13, 14 };
 
 export fn shader_ptr() [*]const u8 {
     return raymarch_shader.ptr;
@@ -145,6 +146,14 @@ export fn comp_shader_ptr() [*]const u8 {
 
 export fn comp_shader_len() usize {
     return comp_shader.len;
+}
+
+export fn refl_shader_ptr() [*]const u8 {
+    return refl_shader.ptr;
+}
+
+export fn refl_shader_len() usize {
+    return refl_shader.len;
 }
 
 export fn _set_rc(w0: u32, h0: u32, az0: u32, pol0: u32, levels: u32, t0: f32) void {

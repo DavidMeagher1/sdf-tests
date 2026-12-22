@@ -1,0 +1,99 @@
+# Reflections
+
+Status: implemented on `feature/reflections` (off `main` `3cd10f8`, which
+already contains `feature/materials`). **Not merged to `main` yet** per user
+instruction.
+
+## Technique
+
+`src/web/refl.wgsl` is a compute pass that writes layer-0 specular reflection
+radiance into `reflBuf` (`vec4` per full-res pixel). `src/web/comp.wgsl` adds
+`weight * reflBuf[pixel].rgb` to the direct/RC composite.
+
+Per surface pixel (`hitCount > 0`, G-buffer layer 0):
+
+1. Read material (48-byte record, `docs/materials.md`): base color,
+   `metallic`, `roughness`, `specular`, `ior` (reserved), emission.
+2. `F0 = mix(vec3(0.16 * specular^2), baseColor, metallic)`; view vector V,
+   normal N, reflection direction `R = reflect(-V, N)`.
+3. Trace one ray from `pos + N * 0.10` along `R`, range 24, through the same
+   sparse-brick radiance interval tracer as RC (Sannikov screen-space RC
+   tracer; Brixelizer-style 8^3 bricks; empty-cell jumps, trilinear field +
+   gradient normal, hit epsilon 0.06).
+   - Hit: source radiance = `emission + shadowedDirectDiffuse` using the same
+     sparse-brick cone shadow test (24 steps, per-light source sizes,
+     closest-occluder tint) as direct/RC shadows; `diffuse = base * (1 -
+     metallic)`.
+   - Miss: sky radiance in the reflection direction (same dark gradient family
+     as the direct sky).
+4. Roughness approximation: blend the traced radiance toward the sky radiance
+   in the reflection direction by `clamp(roughness^2 * 0.85, 0, 0.85)`.
+5. Weight by Karis/UE4 mobile environment BRDF
+   `envBRDFApprox(F0, roughness, NdotV)`.
+
+No multi-ray glossy lobe, no prefiltered environment map, no temporal
+accumulation, no secondary reflected/indirect radiance at the hit. This is a
+single-bounce mirror trace with a cheap rough-lobe fallback.
+
+## Files
+
+- `src/web/refl.wgsl`: new reflection compute pass (bindings 0..7: camera,
+  program, materials, volume, tile_lists, gbuf, hitCount, reflBuf; 7 storage
+  buffers in compute, under the 8/stage limit). Copies the brick tracer,
+  cone-shadow and source-radiance helpers from `rc.wgsl`.
+- `src/web/comp.wgsl`: `CompGlobals` gains `reflOn` (slot 1); binding 6
+  `reflBuf` read-only storage; when `reflOn != 0` adds
+  `weight * reflBuf[pixel].rgb` for layer 0. RC indirect stays diffuse-only
+  `albedo * (1 - metallic) * rcInd`.
+- `src/web/index.js`: refl shader module/layout/pipeline/bind group, `reflBuf`
+  (res*res vec4), `?refl=0` toggle, `window.__fudum.setRefl(bool)`, `refl`
+  timestamp bucket and `reflEnabled`/`gpuMs.refl` info fields; dispatch after
+  `primary` and before RC/shadows.
+- `src/main.zig`: embeds `web/refl.wgsl` (`refl_shader_ptr/len`), and places
+  metallic materials 13 (steel) / 14 (gold) in the gallery:
+  `grid_mats = { 0, 1, 5, 6, 7, 15, 13, 14 }` (defined in the materials branch
+  but intentionally unplaced until reflections existed).
+
+## Appearance
+
+- Metallic cubes/ellipsoids/boxes now shade with base-color reflections of the
+  gallery (emissive orbs, other objects, floor) instead of diffuse-black.
+- Emissive orbs appear as bright colored highlights in nearby metals; steel
+  and gold are distinguishable by their base-color F0.
+- Glossy ceramic (15) and the floor receive subtle dielectric reflections
+  (F0 0.04 / 0.16*specular²), roughness blends them toward sky.
+
+## Measured
+
+720x480, scale 1, one visible tab, default scene (`?lights=0.15`, 10 emissive
+orbs, metallic 13/14 placed), 5 samples 700 ms apart after settle:
+
+| state | fps | total GPU ms | refl ms | rc ms | shadow ms | comp ms |
+|---|---:|---:|---:|---:|---:|---:|
+| reflections on (default) | 106.6-120 | 7.73-8.72 | 1.25-1.70 | 1.44-1.84 | 2.10-2.23 | 0.46-0.52 |
+| reflections off (`?refl=0`) | 120 | 6.49-6.82 | 0 | 1.57-1.77 | 2.16-2.29 | 0.39-0.46 |
+
+- RC off + reflections on (`?rc=0`): 120 fps, total 6.95 ms (refl 1.57 ms).
+- First post-load sample was 119.4 fps / 8.06 ms with refl 1.31 ms.
+- Host tests: 56/56 (`zig build test`; no new host tests needed — reflection
+  is GPU-only).
+- Browser console: no errors default, with `setRefl(false)`, or with
+  `setRc(false)` + reflections on; `shaderLog` empty.
+
+## Limitations / next steps
+
+- Single mirror ray per pixel; rough reflections are approximated by a
+  sky-radiance blend, not a multi-ray GGX lobe or prefiltered environment.
+- Reflected hit radiance includes direct + emission only: no RC indirect or
+  reflected reflections at the hit (single bounce); RC itself does not include
+  specular indirect.
+- Layer-0 only; no alpha/thin-shell see-through for reflection rays (first
+  brick hit is treated as opaque diffuse/emissive surface).
+- `ior` is stored/reserved but unused; no refraction or dielectric
+  transmission yet.
+- Sky fallback is the simple dark gradient; no real environment/IBL or
+  screen-space fallback for off-screen bright sources beyond emission/direct.
+- Deterministic single frame (no temporal accumulation), 24-unit max ray
+  distance, 0.10 surface offset; quality of glossy/rough metallic surfaces can
+  be improved with multiple GGX samples, hit-point RC sampling, and/or
+  prefiltered environment probes.

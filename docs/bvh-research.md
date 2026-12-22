@@ -1093,6 +1093,24 @@ the gallery), 13/14 are metallic examples kept out of the scene until
 reflections exist, 15 is glossy ceramic placed in the grid. `?lights=0.15`
 default. Measured 114.8-120 fps / 7.34-7.93 ms with RC, `?rc=0` 120 fps /
 5.44 ms; 56/56 host tests. `feature/reflections` was created off `main`
-(`16983c9`) to consume these material fields next (environment/screen-space/
-ray-traced reflected radiance, indirect specular, placing metals 13/14).
+(`16983c9`) and fast-forwarded to `3cd10f8` to consume these material fields.
+
+## 18. Reflections (`feature/reflections`, single-bounce brick ray)
+
+Design record: `docs/reflections.md`. `src/web/refl.wgsl` traces one mirror
+reflection ray per layer-0 pixel through the sparse-brick interval tracer
+from the RC3D work; hits shade as `emission + shadowed direct diffuse`
+(same 24-step cone shadow test and per-light source sizes as direct/RC),
+misses return sky radiance. `envBRDFApprox` (Karis/UE4 mobile environment
+BRDF) weights by `F0 = mix(0.16*specular^2, base, metallic)`; rough lobes
+blend traced radiance toward sky by `roughness^2 * 0.85` (approximation, no
+multi-ray glossy). `comp.wgsl` adds `weight * reflBuf` on layer 0
+(`?refl=0` toggle); metallic 13/14 are now placed in the gallery
+(`grid_mats = {0,1,5,6,7,15,13,14}`). Measured default scene: reflections on
+106.6-120 fps / total GPU 7.73-8.72 ms (refl 1.25-1.70 ms); `?refl=0`
+120 fps / 6.49-6.82 ms; `?rc=0` + refl 120 fps / 6.95 ms; host tests 56/56;
+no console errors. Not merged to `main` per user instruction; `stress-tests`
+not updated. Limitations: single mirror bounce, direct+emission hit source
+only, rough = sky blend, layer-0 only, ior reserved/unused, simple sky
+fallback, no temporal accumulation.
 

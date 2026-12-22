@@ -76,10 +76,11 @@ full resolution, `?rc=0` toggle, fly controls.
 | 15 | glossy ceramic | .88,.88,.92,1 | 0, .12, .80, 1.5 | — |
 
 `grid_mats = { 0, 1, 5, 6, 7, 15 }`. Metallic materials 13/14 are defined and
-encoded but intentionally **not placed in the gallery yet** because without
-reflections they would render diffuse-black except for highlights; the
-reflections branch can place/use them. Glossy ceramic 15 is placed and shows
-direct highlights now.
+encoded but intentionally **not placed in the gallery** because
+without reflections they would render diffuse-black except for highlights; the
+reflections branch (`docs/reflections.md`) places them (`grid_mats = { 0, 1,
+5, 6, 7, 15, 13, 14 }`). Glossy ceramic 15 is placed and shows direct
+highlights now.
 
 Emissive orbs: the 10 dim-gallery orbs from `rc3dstress.zig` are restored
 (3 moving hero orbs warm/cyan/green + 7 drifting extras) with material ids
