@@ -3,9 +3,10 @@
 Date: 2026-12-22
 Branch: `stress-tests` (`feature/radiance-cascades` merged)
 
-Note: on `main` this document is a research record only. The RC labs and the
-RC3D stress page are built on `stress-tests`, not on `main`; the app renderer
-does not use radiance cascades yet.
+Note: the RC labs and RC3D stress page are built on `stress-tests`; `main`
+now includes the app indirect integration (`src/web/rc.wgsl`,
+`src/web/comp.wgsl`, app wiring) documented in "App integration" below, not
+the standalone labs.
 
 Standalone 3D lab that extends the 2D Flatland prototype to a real 3D scene:
 screen-space surface probes storing world-space radiance intervals as
@@ -400,19 +401,79 @@ Notes on the numbers:
 No browser console errors at any ramp step or validation run for overview or
 closeup. Host tests remain 60/60 (`zig build test`).
 
-## Not done / next steps toward app integration
+## App integration (feature/rc-integration, off `main`)
 
-- Not wired into the app renderer or `lightMain`; primary visibility, the
-  6-hit G-buffer and tinted direct shadows are untouched. This remains an
-  indirect-GI/ambient addition direction.
-- Single diffuse bounce from emission + sun source only; no multi-bounce, no
-  specular, no temporal reprojection (Split RC style) and no probe relocation
-  / checkerboard classification.
-- Cost is acceptable for a lab (~5.8 ms GPU at default) but heavy relative to
-  the app's current budget. Next cost levers: in-cascade interval extension
-  (trace short then double via shift+merge), fewer/half-res fill rays or
-  hierarchical fill against the existing sparse brick SDF instead of analytic
-  scene evaluation, caching static probes, and temporal reuse.
+The app renderer now runs the 3D screen-space probe RC as an indirect/ambient
+addition. Existing primary visibility, 6-hit G-buffer and tinted direct
+shadows are unchanged.
+
+Files:
+
+- `src/web/rc.wgsl`: app RC passes ported from `src/rc3dstress/rc.wgsl`:
+  `probePrepMain` (layer-0 G-buffer probes) -> `fillMain` (sparse-brick interval
+  tracing) -> `mergeMain` (cascade merge with dynamic uniform offsets) ->
+  `probeIrrMain` (diffuse irradiance projection) -> `resolveMain` (full-res
+  `rcInd` irradiance). Counters, stress source modes, emitters and the
+  brute-force reference are removed from the app shader.
+- `src/web/comp.wgsl`: full-screen composite. `lightMain` renders direct color
+  to an offscreen `rgba16float` scene texture; the composite adds RC indirect
+  for G-buffer layer 0 only: `weight * albedo * rcInd[pixel]`, then clamps
+  linear output 0-1 (no tone mapping). Deeper translucent layers keep direct
+  shading only.
+- `src/web/index.js`: RC buffers/pipelines, composite pass, `?rc=0` A/B
+  switch, RC config URL overrides (`w0,h0,az0,pol0,levels,t0`), optional
+  timestamp queries, and `window.__fudum.info()` (fps, GPU pass timings, RC
+  totals/meta). App bind-group layout 0..8 is unchanged; the offscreen
+  composite path was chosen over adding a 9th storage binding to `lightMain`
+  (WebGPU default limit is 8 storage buffers per stage) and over touching
+  shared stress shader layouts.
+- `src/main.zig`: RC config/layout (`src/rc3d.zig`), `_set_rc`, RC meta and
+  totals exports, `buildRcLayout()` in `_init`. `src/test.rc3d.zig` added to
+  `src/test.nat.zig`. `src/web/camera_controls.js` carries the optional
+  `{fly:true}` mode (app uses the default orbit controls).
+
+Quality decisions:
+
+- **Shadowed bounce source:** bounce-hit direct light uses the same sparse
+  brick cone shadow test as the direct pass (`bounceConeTint`, 24 steps,
+  per-light source-size sharpness, closest-occluder tint), so directly
+  shadowed regions do not receive unshadowed bounce light. This differs from
+  the stress/lab reference, whose bounce source is unshadowed; the lab
+  validation numbers isolate RC transport, not this visibility term.
+- **Layer-0 only:** probes read G-buffer layer 0; indirect is added to the
+  first hit only.
+- **Transport simplification:** RC treats the first brick-field hit as an
+  opaque diffuse bounce with `albedo * shadowed direct`; alpha/thin-shell
+  layering remains in the direct pass. No emitters in the app scene yet, no
+  multi-bounce, no temporal accumulation.
+
+Measured on the app scene (720x480, scale 1, one visible tab, GPU timestamps):
+
+| state | fps | total GPU ms | rc ms (fill) | composite ms |
+|---|---:|---:|---:|---:|
+| RC on (default) | 120 (cap) | 6.62-7.08 | 1.57-1.84 (0.72-0.92) | 0.52-0.59 |
+| RC off (`?rc=0`) | 120 (cap) | 4.52-6.09 | 0 | ~0.07 |
+
+Other checks: host tests 55/55 pass; no browser console errors at default,
+`?rc=0`, non-default RC params (`?w0=36&h0=24&levels=2&t0=0.5`) and
+`?scale=0.5`; the indirect difference is subtle in the small app scene (linear
+output, ambient 0.12 kept on top). The RC3D stress harness and labs remain on
+`stress-tests` and are unaffected by app shader-layout changes because
+`lightMain` and its bind group layout are unchanged.
+
+## Not done / next steps
+
+- Indirect is layer-0 only and single bounce; multi-layer translucent indirect
+  needs shell-aware transport (current RC bounce is albedo-only).
+- Shadowed bounce source is implemented in the app shader but not yet
+  validated against an independent brute-force shadowed source reference.
+- Single diffuse bounce; no multi-bounce, no specular, no temporal
+  reprojection (Split RC style) and no probe relocation / checkerboard
+  classification.
+- Cost in the app is ~1.6-1.8 ms for RC at 456k texels plus ~0.5 ms
+  composite; further levers: in-cascade interval extension, caching static
+  probes, temporal reuse, and cheaper bounce-hit shadowing (currently 24-step
+  cone per hit ray).
 - Direction parametrization and probe filtering (octahedral map, better
-  hemisphere quadrature, per-pixel normal correction) are the main quality
-  levers before considering a main-renderer integration.
+  hemisphere quadrature, per-pixel normal correction) remain the main quality
+  levers.
